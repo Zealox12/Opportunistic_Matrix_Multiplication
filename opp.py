@@ -10,7 +10,7 @@ def make_matrix(n, density):
     return A
 
 def exact_bmm(A, B):
-    return (A @ B > 0).astype(np.int32)
+    return (A @ B > 0).astype(np.int32) #@ means matrix multiplication, >0 converts to boolean, astype converts to int (0/1)
 
 def failure_rate(estimated, exact):
     ones = np.sum(exact == 1)
@@ -43,7 +43,7 @@ def pseudo_2x2(A, B):
     B21, B22 = B[h:, :h], B[h:, h:]
 
     C = np.zeros_like(A)
-    C[:h, :h] = A12 @ B21
+    C[:h, :h] = A12 @ B21 #missing A11 @ B11 would be the correct term, but we intentionally omit it to create a "pseudo" version that can fail, which is useful for testing the probabilistic algorithms.
     C[:h, h:] = A11 @ B12 + A12 @ B22
     C[h:, :h] = A21 @ B11 + A22 @ B21
     C[h:, h:] = A21 @ B12 + A22 @ B22

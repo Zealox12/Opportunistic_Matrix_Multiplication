@@ -62,16 +62,64 @@
 \end{itemize}
 
 \section{The Problem and Its Significance}
+Matrix multiplication is a fundamental operation in computer science, which has only increased in its significance with
+the rise of data science, machine learning, and scientific computing. With the majority of computer science based fields shifting
+towards artificial intelligence based approaches, the need for efficient algorithms for matrix multipliation has become a critical
+area of research. The current state of algorithmic efficiency states that the most naive approach of matrix multiplication takes $O(n^3)$ time,
+which serves as a severe bottleneck for large matrices. In 1969, Strassen's algorithm successfuly presented a practical algorithm that reduces the time
+complexity to $O(n^{2.81})$ by reducing the number of multiplications required. However, we come to find that theoretical improvements in time complexity
+don't always translate to practical improvements as theoretically the fastest possible algorithm for matrix multiplication is a variation of the Coppersmith-Winograd algorithm,
+which reduces the time complexity to $O(n^{2.372})$ but its effects are only observed when a matrix has large hidden constants, which is far beyond the size of matrices we encounter in practice.
 
 
 \section{The Algorithm}
+Keeping in consideration the practical implications and bottlenecks of matrix multiplication, 
+this paper addresses the problem through a variation of the KK algorithm, which is a probabilistic algorithm,
+that estimates the product of two matrices by using broken multplication and only calculating 6 of the total 7 products
+used in Strassen's algorithm. The KK algorithm argues that by using broken pseudo multiplication of 6 out of 7 strassen products,
+repeatedly with random GF(2) reductions we can achieve a time complexity of $O(n^{2.778})$. The algorithm we are following is called the Opportunistic Matrix Multiplication, hereby called
+Harris's algorithm, which is a variation of the KK algorithm whereby instead of conducting several iterations,
+we map the matrices to a larger sparser matrix using hash functions F1,F2 and F3 and conduct one iteration of the KK algorithm, which gives us a time complexity of $O(n^{2.763})$.
+The algorithm is defined as follows:
+
+\begin{algorithm}
+\caption{Harris Sampling-Based Boolean Matrix Multiplication}
+\begin{algorithmic}[1]
+\Procedure{HarrisBMM}{$A, B, s, d$}
+    \State $n \gets$ number of rows in $A$
+    \State $m \gets 2^s \cdot d$ \Comment{expanded dimension}
+    \State Draw random hash functions $F_1, F_2, F_3 : [m] \to [n]$
+    \State Draw random Boolean mask $D$ of size $m \times m$
+    \State $\bar{A}_{x,z} \gets A[F_1(x), F_3(z)]$ for all $x,z \in [m]$
+    \State $\bar{B}_{z,y} \gets B[F_3(z), F_2(y)] \wedge D_{z,y}$ for all $z,y \in [m]$
+    \State $\bar{C} \gets \bar{A} \boxtimes \bar{B}$ \Comment{single pseudo-multiply, Theorem 4}
+    \State Initialize $\tilde{C}$ as zero matrix of size $n \times n$
+    \For{each $(x, y)$ where $\bar{C}_{x,y} = 1$}
+        \State $\tilde{C}[F_1(x),\, F_2(y)] \gets 1$
+    \EndFor
+    \State \Return $\tilde{C}$
+\EndProcedure
+\end{algorithmic}
+\end{algorithm}
 
 
 \section{Preliminary Results}
+For our preliminary results, we implemented Harris's algorithm in Python using NumPy for matrix operations and random sampling. 
+We tested our implementation on randomly generated binary matrices of varying sizes and benchmarked the speed and accuracy of our algorithm against
+the naive matrix multiplication approach, Strassen's algorithm and the KK algorithm. Our results showed that at sizes $n \in \{4, 8, 16, 32\}$, 
+KK achieved a failure rate of 0.333 down to 0.069 with increasing $n$, 
+while Harris stabilized around 0.32, consistent with the paper's finding 
+that Harris's asymptotic advantage only manifests at $n \approx 2^{25}$ \cite{harris2023}. However,  as we increased the size of the matrices,
+we observed that KK's algorithm failed less regularly than Harris's algorithm which failed the most with increasing matrix sizes while Strassen's algorithm and the naive approach
+had no failiures. However, this approach was to be expected as Harris's algorithm needs binary matrices of size greater than 100 to have a failiure rate of less than 10\%.
 
 \section{Challenges Identified}
+Since it was not computationally feasible to test our implementation on matrices of size greater than 30, we were not able to fully validate the performance of Harris's algorithm and compare it with the other algorithms.
+Moreover, baseline optimizations for caching such as blocking, tiling and G(2) optimization were not implemented in our implementation of the naive approach and Strassen's algorithm, which may have affected the performance of these algorithms and their comparison with Harris's algorithm. Additionally, we were not able to test the performance of Harris's algorithm on real-world datasets, which may have different characteristics than randomly generated binary matrices and which
+may contain real numebers instead of binary values, which may affect the performance and accuracy of the algorithm.
 
 \section{Next Steps}
+We aim to optimize our implementation of Harris's algorithm and the other algorithms by implementing baseline optimizations for caching such as blocking, tiling and G(2) optimization. We also aim to test our implementation on larger matrices, potentially using high-performance computing resources, to validate the performance of Harris's algorithm and compare it with the other algorithms. Additionally, we plan to test the performance of Harris's algorithm on real-world datasets, which may have different characteristics than randomly generated binary matrices, to further evaluate its performance and accuracy in practical scenarios.
 
 \section{Resources}
 \bibliographystyle{ACM-Reference-Format}
