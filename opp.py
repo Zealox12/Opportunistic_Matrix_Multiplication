@@ -2,11 +2,31 @@ import numpy as np
 import time
 import matplotlib.pyplot as plt
 
+import urllib.request
+import gzip
+import os
+
 SEED = 42
 rng = np.random.default_rng(SEED)
 
 WORD_BITS = 64
 
+import urllib.request
+import gzip
+import os
+
+def download_snap_graph(url, filename):
+    """Download a SNAP edge list file."""
+    if not os.path.exists(filename):
+        print(f"Downloading {filename}...")
+        urllib.request.urlretrieve(url, filename + ".gz")
+        with gzip.open(filename + ".gz", 'rb') as f_in:
+            with open(filename, 'wb') as f_out:
+                f_out.write(f_in.read())
+        os.remove(filename + ".gz")
+        print("Done.")
+    else:
+        print(f"{filename} already exists, skipping download.")
 
 def _popcount_uint64(x):
     x = np.asarray(x, dtype=np.uint64)
@@ -253,12 +273,134 @@ def balanced_hash_bmm(A, B, depth, num_hashes=3, oversample=None):
     
     return result
 
+
+def load_snap_adjacency(filepath, max_nodes=64):
+    edges = []
+    nodes = set()
+
+    with open(filepath, 'r') as f:
+        for line in f:
+            if line.startswith('#'):
+                continue
+            parts = line.strip().split()
+            if len(parts) < 2:
+                continue
+            u, v = int(parts[0]), int(parts[1])
+            edges.append((u, v))
+            nodes.add(u)
+            nodes.add(v)
+
+    adjacency = {}
+    for u, v in edges:
+        adjacency.setdefault(u, []).append(v)
+        adjacency.setdefault(v, []).append(u)
+
+    # Start BFS from highest-degree node — guaranteed to reach many nodes
+    start = max(adjacency.keys(), key=lambda x: len(adjacency[x]))
+
+    visited = []
+    queue = [start]
+    seen = {start}
+
+    while queue and len(visited) < max_nodes:
+        node = queue.pop(0)
+        visited.append(node)
+        for neighbor in adjacency.get(node, []):
+            if neighbor not in seen:
+                seen.add(neighbor)
+                queue.append(neighbor)
+
+    selected = visited[:max_nodes]
+    node_to_idx = {node: idx for idx, node in enumerate(selected)}
+    n = len(selected)
+
+    A = np.zeros((n, n), dtype=np.int32)
+    for u, v in edges:
+        if u in node_to_idx and v in node_to_idx:
+            A[node_to_idx[u], node_to_idx[v]] = 1
+
+    n2 = 1
+    while n2 < n:
+        n2 *= 2
+    A_pad = np.zeros((n2, n2), dtype=np.int32)
+    A_pad[:n, :n] = A
+
+    actual_density = A.sum() / (n * n)
+    print(f"Loaded graph: {n} nodes (BFS from highest-degree node), "
+          f"density={actual_density:.4f}, padded to {n2}×{n2}")
+    return A_pad, n2, n   # also return n_orig so we don't need to compute it separately
+
+def harris_dependent_rounding(A, B, depth, oversample=None):
+    """
+    Harris algorithm with dependent rounding for hash functions F1, F2, F3.
+    
+    Instead of purely random hash functions (where some original indices
+    get 0 slots and others get 3), we force every original index to get
+    exactly floor(m/n) or ceil(m/n) slots — as equal as possible.
+    
+    This is the improvement suggested in Harris (2023) Section 8.
+    Same single-pass structure as harris(), just smarter hash construction.
+    """
+    n = len(A)
+
+    if oversample is None:
+        oversample = max(2, n // (2 ** depth))
+    m = (2 ** depth) * oversample
+
+    def make_balanced_hash(n, m):
+        """
+        Build a hash array of length m mapping to [0..n-1]
+        where each value appears exactly floor(m/n) or ceil(m/n) times.
+        """
+        base  = m // n        # everyone gets at least this many slots
+        extra = m % n         # this many indices get one extra slot
+
+        # Build the array: first `extra` indices get (base+1) slots,
+        # remaining (n - extra) indices get base slots
+        F = []
+        for orig_idx in range(n):
+            count = base + 1 if orig_idx < extra else base
+            F.extend([orig_idx] * count)
+
+        F = np.array(F, dtype=np.int64)
+        rng.shuffle(F)        # shuffle so positions are random but coverage balanced
+        return F
+
+    # Build balanced hash functions
+    F1 = make_balanced_hash(n, m)
+    F2 = make_balanced_hash(n, m)
+    F3 = make_balanced_hash(n, m)
+
+    # Everything below is identical to harris()
+    A_bar     = A[np.ix_(F1, F3)].astype(np.int32)
+    B_sampled = B[np.ix_(F3, F2)].astype(np.int32)
+    mask      = rng.integers(0, 2, size=(m, m), dtype=np.int32)
+    B_bar     = B_sampled * mask
+
+    m2 = 1
+    while m2 < m:
+        m2 *= 2
+    A_pad = np.zeros((m2, m2), dtype=np.int32)
+    B_pad = np.zeros((m2, m2), dtype=np.int32)
+    A_pad[:m, :m] = A_bar
+    B_pad[:m, :m] = B_bar
+
+    s = int(np.log2(m2))
+    C_bar = pseudo_recursive(A_pad, B_pad, s)[:m, :m]
+
+    result = np.zeros((n, n), dtype=np.int32)
+    xs, ys = np.where(C_bar == 1)
+    for x, y in zip(xs, ys):
+        result[F1[x], F2[y]] = 1
+    return result
+
 def run_experiment():
     sizes   = [4, 8, 16, 32]
     density = 0.5
 
-    times    = {alg: [] for alg in ['naive', 'strassen', 'gf2_bitslice', 'gf2_m4rm', 'kk', 'harris', 'balanced_hash']}
-    failures = {'kk': [], 'harris': [], 'balanced_hash': []}
+    times    = {alg: [] for alg in ['naive', 'strassen', 'gf2_bitslice', 'gf2_m4rm',
+                                    'kk', 'harris', 'balanced_hash', 'harris_dr']}
+    failures = {'kk': [], 'harris': [], 'balanced_hash': [], 'harris_dr': []}
 
     print(f"{'n':>4} | {'Naive(s)':>10} | {'Strassen(s)':>12} | {'Bitslice(s)':>12} | "
         f"{'M4RM(s)':>10} | {'KK(s)':>8} | {'Harris(s)':>10} | {'Balanced(s)':>10} | "
@@ -314,6 +456,11 @@ def run_experiment():
         times['balanced_hash'].append(time.perf_counter() - t)
         failures['balanced_hash'].append(failure_rate(C_bh, C_exact))
 
+        t = time.perf_counter()
+        C_dr = harris_dependent_rounding(A, B, depth, oversample=oversample)
+        times['harris_dr'].append(time.perf_counter() - t)
+        failures['harris_dr'].append(failure_rate(C_dr, C_exact))
+
         print(f"{n:>4} | "
               f"{times['naive'][-1]:>10.5f} | "
               f"{times['strassen'][-1]:>12.5f} | "
@@ -322,9 +469,11 @@ def run_experiment():
               f"{times['kk'][-1]:>8.5f} | "
               f"{times['harris'][-1]:>10.5f} | "
               f"{times['balanced_hash'][-1]:>10.5f} | "
+              f"{times['harris_dr'][-1]:>10.5f} | "
               f"{failures['kk'][-1]:>8.3f} | "
               f"{failures['harris'][-1]:>12.3f} | "
-              f"{failures['balanced_hash'][-1]:>14.3f}")
+              f"{failures['balanced_hash'][-1]:>14.3f} | "
+              f"{failures['harris_dr'][-1]:>14.3f}")
 
         if not np.array_equal(C_bitslice, C_exact_gf2):
             print("Warning: bitslice result differs from exact_gf2_bmm")
@@ -341,6 +490,7 @@ def run_experiment():
     ax1.plot(sizes, times['kk'],       '^-', color='green',  label='KK')
     ax1.plot(sizes, times['harris'],   'D-', color='orange', label='Harris 2023')
     ax1.plot(sizes, times['balanced_hash'], 'v-', color='brown', label='Balanced Hash')
+    ax1.plot(sizes, times['harris_dr'], '*-', color='teal', label='Harris DR (Sec 8)')
     ax1.set_xlabel('Matrix size n')
     ax1.set_ylabel('Time (seconds)')
     ax1.set_title('Runtime Comparison')
@@ -350,6 +500,7 @@ def run_experiment():
     ax2.plot(sizes, failures['kk'],     '^-', color='green',  label='KK')
     ax2.plot(sizes, failures['harris'], 'D-', color='orange', label='Harris 2023')
     ax2.plot(sizes, failures['balanced_hash'], 'v-', color='brown', label='Balanced Hash')
+    ax2.plot(sizes, failures['harris_dr'], '*-', color='teal', label='Harris DR (Sec 8)')
     ax2.axhline(y=0, color='gray', linestyle='--', label='Naive/Strassen (exact)')
     ax2.set_xlabel('Matrix size n')
     ax2.set_ylabel('Failure rate')
@@ -363,4 +514,175 @@ def run_experiment():
         plt.show()
     print("\nPlot saved as results.png")
 
+
+def run_snap_experiment():
+    url = "https://snap.stanford.edu/data/ca-GrQc.txt.gz"
+    filepath = "ca-GrQc.txt"
+    download_snap_graph(url, filepath)
+    os.makedirs('results', exist_ok=True)
+
+    # Storage across all sizes for the line plot
+    all_sizes  = []
+    all_kk_t,  all_harris_t,  all_bh_t, all_dr_t  = [], [], [], []
+    all_kk_f,  all_harris_f,  all_bh_f, all_dr_f  = [], [], [], []
+
+    # We will also keep the last iteration's results dict for the bar chart
+    last_results = {}
+    last_n_orig  = None
+    last_A       = None
+    last_n       = None
+
+    print(f"\n{'n':>4} | {'KK(s)':>8} | {'Harris(s)':>10} | {'BalHash(s)':>10} | {'DR(s)':>8} | "
+        f"{'KK fail':>8} | {'Harris fail':>12} | {'BalHash fail':>12} | {'DR fail':>10}")
+    print("-" * 95)
+
+    for max_nodes in [8, 16, 32, 64]:
+        A, n, n_orig = load_snap_adjacency(filepath, max_nodes=max_nodes)
+        B = A.copy()
+        depth    = max(2, int(np.log2(n)))
+        C_exact  = exact_bmm(A, B)
+        oversample = max(2, n // (2 ** depth))
+
+        results = {}
+
+        # Naive
+        t = time.perf_counter()
+        naive_bmm(A, B)
+        results['naive'] = {'time': time.perf_counter() - t, 'fail': 0.0}
+
+        # Strassen
+        t = time.perf_counter()
+        strassen_bmm(A, B)
+        results['strassen'] = {'time': time.perf_counter() - t, 'fail': 0.0}
+
+        # KK
+        t = time.perf_counter()
+        C_kk = kk(A, B, depth, iterations=10)
+        results['kk'] = {
+            'time': time.perf_counter() - t,
+            'fail': failure_rate(C_kk, C_exact)
+        }
+
+        # Harris
+        t = time.perf_counter()
+        C_h = harris(A, B, depth, oversample=oversample)
+        results['harris'] = {
+            'time': time.perf_counter() - t,
+            'fail': failure_rate(C_h, C_exact)
+        }
+
+        # Balanced Hash
+        t = time.perf_counter()
+        C_bh = balanced_hash_bmm(A, B, depth, num_hashes=3, oversample=oversample)
+        results['balanced_hash'] = {
+            'time': time.perf_counter() - t,
+            'fail': failure_rate(C_bh, C_exact)
+        }
+
+        t = time.perf_counter()
+        C_dr = harris_dependent_rounding(A, B, depth, oversample=oversample)
+        results['harris_dr'] = {
+            'time': time.perf_counter() - t,
+            'fail': failure_rate(C_dr, C_exact)
+        }
+
+        # Print this size's row
+        print(f"{n:>4} | "
+            f"{results['kk']['time']:>8.4f} | "
+            f"{results['harris']['time']:>10.4f} | "
+            f"{results['balanced_hash']['time']:>10.4f} | "
+            f"{results['harris_dr']['time']:>8.4f} | "
+            f"{results['kk']['fail']:>8.3f} | "
+            f"{results['harris']['fail']:>12.3f} | "
+            f"{results['balanced_hash']['fail']:>12.3f} | "
+            f"{results['harris_dr']['fail']:>10.3f}")
+
+        # Accumulate for line plots
+        all_sizes.append(n)
+        all_kk_t.append(results['kk']['time'])
+        all_harris_t.append(results['harris']['time'])
+        all_bh_t.append(results['balanced_hash']['time'])
+        all_kk_f.append(results['kk']['fail'])
+        all_harris_f.append(results['harris']['fail'])
+        all_bh_f.append(results['balanced_hash']['fail'])
+        all_dr_t.append(results['harris_dr']['time'])
+        all_dr_f.append(results['harris_dr']['fail'])
+
+        # Keep last iteration for bar chart
+        last_results = results
+        last_n_orig  = n_orig
+        last_A       = A
+        last_n       = n
+
+    # ── FIGURE 1: line plots across all sizes (mirrors run_experiment style) ──
+    fig1, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5))
+    fig1.suptitle('SNAP Graph (ca-GrQc) — Results Across Sizes', fontsize=13)
+
+    ax1.plot(all_sizes, all_kk_t,     '^-', color='green',  label='KK')
+    ax1.plot(all_sizes, all_harris_t, 'D-', color='orange', label='Harris 2023')
+    ax1.plot(all_sizes, all_bh_t,     'v-', color='brown',  label='Balanced Hash')
+    ax1.plot(all_sizes, all_dr_t, '*-', color='teal', label='Harris DR (Sec 8)')
+    ax1.set_xlabel('Matrix size n')
+    ax1.set_ylabel('Time (seconds)')
+    ax1.set_title('Runtime vs Size (SNAP)')
+    ax1.legend()
+    ax1.grid(True, alpha=0.3)
+
+    ax2.plot(all_sizes, all_kk_f,     '^-', color='green',  label='KK')
+    ax2.plot(all_sizes, all_harris_f, 'D-', color='orange', label='Harris 2023')
+    ax2.plot(all_sizes, all_bh_f,     'v-', color='brown',  label='Balanced Hash')
+    ax2.plot(all_sizes, all_dr_f, '*-', color='teal', label='Harris DR (Sec 8)')
+    ax2.axhline(y=0, color='gray', linestyle='--', label='Exact (reference)')
+    ax2.set_xlabel('Matrix size n')
+    ax2.set_ylabel('Failure rate')
+    ax2.set_title('Failure Rate vs Size (SNAP)')
+    ax2.legend()
+    ax2.grid(True, alpha=0.3)
+
+    plt.tight_layout()
+    plt.savefig('results/snap_results.png', dpi=150, bbox_inches='tight')
+    if 'agg' not in plt.get_backend().lower():
+        plt.show()
+    print("Saved: results/snap_results.png")
+
+    # ── FIGURE 2: bar chart for n=64 only ──
+    alg_names  = list(last_results.keys())
+    times_list = [last_results[a]['time'] for a in alg_names]
+    fails_list = [last_results[a]['fail']  for a in alg_names]
+    colors = ['red', 'blue', 'green', 'orange', 'brown', 'teal']
+    density    = last_A[:last_n_orig, :last_n_orig].sum() / (last_n_orig * last_n_orig)
+
+    fig2, (ax3, ax4) = plt.subplots(1, 2, figsize=(13, 6))
+    fig2.suptitle(f'SNAP Graph Results at n={last_n_orig} (density={density:.4f})',
+                  fontsize=13, y=1.01)
+
+    bars = ax3.bar(alg_names, times_list, color=colors, alpha=0.8, edgecolor='black')
+    ax3.set_xlabel('Algorithm')
+    ax3.set_ylabel('Time (seconds)')
+    ax3.set_title('Runtime on SNAP Graph (n=64)')
+    ax3.grid(True, alpha=0.3, axis='y')
+    for bar, tv in zip(bars, times_list):
+        ax3.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.05,
+                 f'{tv:.3f}s', ha='center', va='bottom', fontsize=9)
+
+    bars2 = ax4.bar(alg_names, fails_list, color=colors, alpha=0.8, edgecolor='black')
+    ax4.set_xlabel('Algorithm')
+    ax4.set_ylabel('Failure rate')
+    ax4.set_title('Failure Rate on SNAP Graph (n=64)')
+    ax4.set_ylim(0, 1.0)
+    ax4.axhline(y=0, color='gray', linestyle='--', linewidth=1)
+    ax4.grid(True, alpha=0.3, axis='y')
+    for bar, fv in zip(bars2, fails_list):
+        ax4.text(bar.get_x() + bar.get_width()/2, fv + 0.02,
+                 f'{fv:.3f}', ha='center', va='bottom', fontsize=9)
+
+    plt.tight_layout(rect=[0, 0, 1, 0.97])
+    plt.savefig('results/snap_bar.png', dpi=150, bbox_inches='tight')
+    if 'agg' not in plt.get_backend().lower():
+        plt.show()
+    print("Saved: results/snap_bar.png")
+
+    return last_results
+
 run_experiment()
+run_snap_experiment()

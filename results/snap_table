@@ -1,0 +1,11 @@
+
+   n |    KK(s) |  Harris(s) | BalHash(s) |    DR(s) |  KK fail |  Harris fail | BalHash fail |    DR fail
+-----------------------------------------------------------------------------------------------
+Loaded graph: 8 nodes (BFS from highest-degree node), density=0.4062, padded to 8×8
+   8 |   0.0182 |     0.0131 |     0.0396 |   0.0137 |    0.242 |        0.403 |        0.177 |      0.339
+Loaded graph: 16 nodes (BFS from highest-degree node), density=0.3125, padded to 16×16
+  16 |   0.1388 |     0.0856 |     0.2701 |   0.0912 |    0.480 |        0.472 |        0.472 |      0.220
+Loaded graph: 32 nodes (BFS from highest-degree node), density=0.3477, padded to 32×32
+  32 |   0.9670 |     0.6271 |     1.9047 |   0.5917 |    0.408 |        0.476 |        0.371 |      0.185
+Loaded graph: 64 nodes (BFS from highest-degree node), density=0.3726, padded to 64×64
+  64 |   6.1083 |     4.2484 |    12.6944 |   4.0452 |    0.380 |        0.448 |        0.230 |      0.182
