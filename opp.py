@@ -294,7 +294,7 @@ def run_experiment():
     ax2.grid(True, alpha=0.3)
 
     plt.tight_layout()
-    plt.savefig('results.png', dpi=150)
+    plt.savefig('results/results.png', dpi=150)
     if 'agg' not in plt.get_backend().lower():
         plt.show()
     print("\nPlot saved as results.png")
