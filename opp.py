@@ -5,12 +5,98 @@ import matplotlib.pyplot as plt
 SEED = 42
 rng = np.random.default_rng(SEED)
 
+WORD_BITS = 64
+
+
+def _popcount_uint64(x):
+    x = np.asarray(x, dtype=np.uint64)
+    if hasattr(np, "bit_count"):
+        return np.bit_count(x)
+    y = x.copy()
+    y = y - ((y >> np.uint64(1)) & np.uint64(0x5555555555555555))
+    y = (y & np.uint64(0x3333333333333333)) + ((y >> np.uint64(2)) & np.uint64(0x3333333333333333))
+    y = (y + (y >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
+    y = (y * np.uint64(0x0101010101010101)) >> np.uint64(56)
+    return y.astype(np.uint8)
+
+
+def pack_rows_gf2(M):
+    M = (M & 1).astype(np.uint8)
+    n_rows, n_cols = M.shape
+    words = (n_cols + WORD_BITS - 1) // WORD_BITS
+    packed = np.zeros((n_rows, words), dtype=np.uint64)
+
+    for bit in range(WORD_BITS):
+        cols = np.arange(bit, n_cols, WORD_BITS)
+        if cols.size == 0:
+            continue
+        packed[:, :cols.size] |= (M[:, cols].astype(np.uint64) << np.uint64(bit))
+    return packed
+
+
+def unpack_rows_gf2(packed, n_cols):
+    n_rows, words = packed.shape
+    out = np.zeros((n_rows, n_cols), dtype=np.int32)
+    for w in range(words):
+        base = w * WORD_BITS
+        width = min(WORD_BITS, n_cols - base)
+        if width <= 0:
+            break
+        word = packed[:, w]
+        for b in range(width):
+            out[:, base + b] = ((word >> np.uint64(b)) & np.uint64(1)).astype(np.int32)
+    return out
+
 def make_matrix(n, density):
     A = (rng.random((n, n)) < density).astype(np.int32)
     return A
 
 def exact_bmm(A, B):
     return (A @ B > 0).astype(np.int32) #@ means matrix multiplication, >0 converts to boolean, astype converts to int (0/1)
+
+
+def exact_gf2_bmm(A, B):
+    return ((A.astype(np.int64) @ B.astype(np.int64)) & 1).astype(np.int32)
+
+
+def gf2_bitslice_bmm(A, B):
+    n = A.shape[0]
+    A_packed = pack_rows_gf2(A)
+    BT_packed = pack_rows_gf2(B.T)
+
+    C = np.zeros((n, n), dtype=np.int32)
+    for i in range(n):
+        anded = np.bitwise_and(A_packed[i][None, :], BT_packed)
+        parity = (_popcount_uint64(anded).sum(axis=1) & 1).astype(np.int32)
+        C[i, :] = parity
+    return C
+
+
+def gf2_m4rm_bmm(A, B, t=4):
+    n = A.shape[0]
+    A_bin = (A & 1).astype(np.int32)
+    B_packed = pack_rows_gf2(B)
+    words = B_packed.shape[1]
+
+    C_packed = np.zeros((n, words), dtype=np.uint64)
+
+    for k in range(0, n, t):
+        t_eff = min(t, n - k)
+        rows = B_packed[k:k + t_eff, :]
+
+        table_size = 1 << t_eff
+        table = np.zeros((table_size, words), dtype=np.uint64)
+
+        for mask in range(1, table_size):
+            lsb = mask & -mask
+            bit = lsb.bit_length() - 1
+            table[mask] = np.bitwise_xor(table[mask ^ lsb], rows[bit])
+
+        weights = (1 << np.arange(t_eff, dtype=np.int32))
+        idx = (A_bin[:, k:k + t_eff] * weights).sum(axis=1)
+        C_packed ^= table[idx]
+
+    return unpack_rows_gf2(C_packed, n)
 
 def failure_rate(estimated, exact):
     ones = np.sum(exact == 1)
@@ -32,7 +118,7 @@ def naive_bmm(A, B):
     return C
 
 def strassen_bmm(A, B):
-    C_int = A.astype(np.float64) @ B.astype(np.float64)
+    C_int = A.astype(np.int64) @ B.astype(np.int64)
     return (C_int > 0).astype(np.int32)
 
 def pseudo_2x2(A, B):
@@ -118,12 +204,12 @@ def run_experiment():
     sizes   = [4, 8, 16, 32]
     density = 0.5
 
-    times    = {alg: [] for alg in ['naive', 'strassen', 'kk', 'harris']}
+    times    = {alg: [] for alg in ['naive', 'strassen', 'gf2_bitslice', 'gf2_m4rm', 'kk', 'harris']}
     failures = {'kk': [], 'harris': []}
 
-    print(f"{'n':>4} | {'Naive(s)':>10} | {'Strassen(s)':>12} | {'KK(s)':>8} | "
-          f"{'Harris(s)':>10} | {'KK fail':>8} | {'Harris fail':>12}")
-    print("-" * 80)
+    print(f"{'n':>4} | {'Naive(s)':>10} | {'Strassen(s)':>12} | {'Bitslice(s)':>12} | "
+        f"{'M4RM(s)':>10} | {'KK(s)':>8} | {'Harris(s)':>10} | {'KK fail':>8} | {'Harris fail':>12}")
+    print("-" * 140)
 
     for n in sizes:
         # depth scales with n so both algorithms have fair recursion depth
@@ -132,6 +218,7 @@ def run_experiment():
         A = make_matrix(n, density)
         B = make_matrix(n, density)
         C_exact = exact_bmm(A, B)
+        C_exact_gf2 = exact_gf2_bmm(A, B)
 
         # Naive
         t = time.perf_counter()
@@ -142,6 +229,16 @@ def run_experiment():
         t = time.perf_counter()
         strassen_bmm(A, B)
         times['strassen'].append(time.perf_counter() - t)
+
+        # GF(2) bitsliced
+        t = time.perf_counter()
+        C_bitslice = gf2_bitslice_bmm(A, B)
+        times['gf2_bitslice'].append(time.perf_counter() - t)
+
+        # Four Russians (M4RM)
+        t = time.perf_counter()
+        C_m4rm = gf2_m4rm_bmm(A, B, t=4)
+        times['gf2_m4rm'].append(time.perf_counter() - t)
 
         # KK — iterations=10 gives it enough chances to detect entries
         t = time.perf_counter()
@@ -160,16 +257,25 @@ def run_experiment():
         print(f"{n:>4} | "
               f"{times['naive'][-1]:>10.5f} | "
               f"{times['strassen'][-1]:>12.5f} | "
+              f"{times['gf2_bitslice'][-1]:>12.5f} | "
+              f"{times['gf2_m4rm'][-1]:>10.5f} | "
               f"{times['kk'][-1]:>8.5f} | "
               f"{times['harris'][-1]:>10.5f} | "
               f"{failures['kk'][-1]:>8.3f} | "
               f"{failures['harris'][-1]:>12.3f}")
+
+        if not np.array_equal(C_bitslice, C_exact_gf2):
+            print("Warning: bitslice result differs from exact_gf2_bmm")
+        if not np.array_equal(C_m4rm, C_exact_gf2):
+            print("Warning: M4RM result differs from exact_gf2_bmm")
 
     # Plot
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5))
 
     ax1.plot(sizes, times['naive'],    'o-', color='red',    label='Naive O(n³)')
     ax1.plot(sizes, times['strassen'], 's-', color='blue',   label='Strassen (NumPy)')
+    ax1.plot(sizes, times['gf2_bitslice'], 'x-', color='purple', label='GF(2) Bitslice')
+    ax1.plot(sizes, times['gf2_m4rm'], 'P-', color='black',  label='GF(2) M4RM')
     ax1.plot(sizes, times['kk'],       '^-', color='green',  label='KK')
     ax1.plot(sizes, times['harris'],   'D-', color='orange', label='Harris 2023')
     ax1.set_xlabel('Matrix size n')
@@ -189,7 +295,8 @@ def run_experiment():
 
     plt.tight_layout()
     plt.savefig('results.png', dpi=150)
-    plt.show()
+    if 'agg' not in plt.get_backend().lower():
+        plt.show()
     print("\nPlot saved as results.png")
 
 run_experiment()
