@@ -1,6 +1,7 @@
 import numpy as np
 import time
 import matplotlib.pyplot as plt
+import argparse
 
 import urllib.request
 import gzip
@@ -11,9 +12,10 @@ rng = np.random.default_rng(SEED)
 
 WORD_BITS = 64
 
-import urllib.request
-import gzip
-import os
+try:
+    import cupy as cp
+except Exception:
+    cp = None
 
 def download_snap_graph(url, filename):
     """Download a SNAP edge list file."""
@@ -73,6 +75,30 @@ def make_matrix(n, density):
 
 def exact_bmm(A, B):
     return (A @ B > 0).astype(np.int32) #@ means matrix multiplication, >0 converts to boolean, astype converts to int (0/1)
+
+
+def exact_bmm_cuda(A, B):
+    if cp is None:
+        raise RuntimeError("CuPy is not available. Install cupy-cuda12x (or matching CUDA build).")
+    A_gpu = cp.asarray(A, dtype=cp.int8)
+    B_gpu = cp.asarray(B, dtype=cp.int8)
+    C_gpu = (A_gpu @ B_gpu) > 0
+    return cp.asnumpy(C_gpu.astype(cp.int32))
+
+
+def benchmark_exact_bmm_cuda(A, B):
+    if cp is None:
+        return None, None
+    start = cp.cuda.Event()
+    end = cp.cuda.Event()
+    A_gpu = cp.asarray(A, dtype=cp.int8)
+    B_gpu = cp.asarray(B, dtype=cp.int8)
+    start.record()
+    C_gpu = (A_gpu @ B_gpu) > 0
+    end.record()
+    end.synchronize()
+    elapsed = cp.cuda.get_elapsed_time(start, end) / 1000.0
+    return cp.asnumpy(C_gpu.astype(cp.int32)), elapsed
 
 
 def exact_gf2_bmm(A, B):
@@ -394,18 +420,20 @@ def harris_dependent_rounding(A, B, depth, oversample=None):
         result[F1[x], F2[y]] = 1
     return result
 
-def run_experiment():
-    sizes   = [4, 8, 16, 32]
-    density = 0.5
+def run_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1, use_cuda=False):
+    if sizes is None:
+        sizes = [4, 8, 16, 32]
 
     times    = {alg: [] for alg in ['naive', 'strassen', 'gf2_bitslice', 'gf2_m4rm',
                                     'kk', 'harris', 'balanced_hash', 'harris_dr']}
+    if use_cuda:
+        times['cuda_exact'] = []
     failures = {'kk': [], 'harris': [], 'balanced_hash': [], 'harris_dr': []}
 
     print(f"{'n':>4} | {'Naive(s)':>10} | {'Strassen(s)':>12} | {'Bitslice(s)':>12} | "
-        f"{'M4RM(s)':>10} | {'KK(s)':>8} | {'Harris(s)':>10} | {'Balanced(s)':>10} | "
-        f"{'KK fail':>8} | {'Harris fail':>12} | {'Balanced fail':>14}")
-    print("-" * 165)
+        f"{'M4RM(s)':>10} | {'KK(s)':>8} | {'Harris(s)':>10} | {'Balanced(s)':>10} | {'HarrisDR(s)':>12} | "
+        f"{'KK fail':>8} | {'Harris fail':>12} | {'Balanced fail':>14} | {'HarrisDR fail':>14}")
+    print("-" * 194)
 
     for n in sizes:
         # depth scales with n so both algorithms have fair recursion depth
@@ -436,9 +464,9 @@ def run_experiment():
         C_m4rm = gf2_m4rm_bmm(A, B, t=4)
         times['gf2_m4rm'].append(time.perf_counter() - t)
 
-        # KK — iterations=10 gives it enough chances to detect entries
+        # KK - single pass by default; tune with kk_iterations if needed.
         t = time.perf_counter()
-        C_kk = kk(A, B, depth, iterations=10)
+        C_kk = kk(A, B, depth, iterations=kk_iterations)
         times['kk'].append(time.perf_counter() - t)
         failures['kk'].append(failure_rate(C_kk, C_exact))
 
@@ -450,11 +478,19 @@ def run_experiment():
         times['harris'].append(time.perf_counter() - t)
         failures['harris'].append(failure_rate(C_h, C_exact))
 
-        # Balanced hash — three hash functions with majority voting
+        # Balanced hash
         t = time.perf_counter()
-        C_bh = balanced_hash_bmm(A, B, depth, num_hashes=3, oversample=oversample)
+        C_bh = balanced_hash_bmm(A, B, depth, num_hashes=num_hashes, oversample=oversample)
         times['balanced_hash'].append(time.perf_counter() - t)
         failures['balanced_hash'].append(failure_rate(C_bh, C_exact))
+
+        if use_cuda:
+            C_cuda, t_cuda = benchmark_exact_bmm_cuda(A, B)
+            if t_cuda is None:
+                raise RuntimeError("--use-cuda was provided but CuPy/CUDA is unavailable.")
+            times['cuda_exact'].append(t_cuda)
+            if not np.array_equal(C_cuda, C_exact):
+                print("Warning: CUDA exact result differs from CPU exact_bmm")
 
         t = time.perf_counter()
         C_dr = harris_dependent_rounding(A, B, depth, oversample=oversample)
@@ -491,6 +527,8 @@ def run_experiment():
     ax1.plot(sizes, times['harris'],   'D-', color='orange', label='Harris 2023')
     ax1.plot(sizes, times['balanced_hash'], 'v-', color='brown', label='Balanced Hash')
     ax1.plot(sizes, times['harris_dr'], '*-', color='teal', label='Harris DR (Sec 8)')
+    if use_cuda:
+        ax1.plot(sizes, times['cuda_exact'], 'o--', color='magenta', label='CUDA exact')
     ax1.set_xlabel('Matrix size n')
     ax1.set_ylabel('Time (seconds)')
     ax1.set_title('Runtime Comparison')
@@ -515,7 +553,7 @@ def run_experiment():
     print("\nPlot saved as results.png")
 
 
-def run_snap_experiment():
+def run_snap_experiment(kk_iterations=1, num_hashes=1):
     url = "https://snap.stanford.edu/data/ca-GrQc.txt.gz"
     filepath = "ca-GrQc.txt"
     download_snap_graph(url, filepath)
@@ -557,7 +595,7 @@ def run_snap_experiment():
 
         # KK
         t = time.perf_counter()
-        C_kk = kk(A, B, depth, iterations=10)
+        C_kk = kk(A, B, depth, iterations=kk_iterations)
         results['kk'] = {
             'time': time.perf_counter() - t,
             'fail': failure_rate(C_kk, C_exact)
@@ -573,7 +611,7 @@ def run_snap_experiment():
 
         # Balanced Hash
         t = time.perf_counter()
-        C_bh = balanced_hash_bmm(A, B, depth, num_hashes=3, oversample=oversample)
+        C_bh = balanced_hash_bmm(A, B, depth, num_hashes=num_hashes, oversample=oversample)
         results['balanced_hash'] = {
             'time': time.perf_counter() - t,
             'fail': failure_rate(C_bh, C_exact)
@@ -684,5 +722,239 @@ def run_snap_experiment():
 
     return last_results
 
-run_experiment()
-run_snap_experiment()
+def run_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hashes=1, naive_max_n=256):
+    os.makedirs('results', exist_ok=True)
+    print(f"\n{'n':>6} | {'Naive(s)':>10} | {'Strassen(s)':>12} | {'CUDA exact(s)':>13} | {'Harris(s)':>10} | {'BalHash(s)':>10}")
+    print("-" * 86)
+
+    naive_times = []
+    strassen_times = []
+    cuda_times = []
+    harris_times = []
+    bh_times = []
+
+    for n in sizes:
+        A = make_matrix(n, density)
+        B = make_matrix(n, density)
+
+        # Naive can be prohibitively slow at larger n; skip after threshold.
+        if n <= naive_max_n:
+            t = time.perf_counter()
+            naive_bmm(A, B)
+            t_naive = time.perf_counter() - t
+        else:
+            t_naive = np.nan
+
+        t = time.perf_counter()
+        C_strassen = strassen_bmm(A, B)
+        t_strassen = time.perf_counter() - t
+
+        t_cuda = None
+        if use_cuda:
+            C_cuda, t_cuda = benchmark_exact_bmm_cuda(A, B)
+            if t_cuda is None:
+                raise RuntimeError("--use-cuda was provided but CuPy/CUDA is unavailable.")
+            if not np.array_equal(C_cuda, C_strassen):
+                print(f"Warning: CUDA exact mismatch at n={n}")
+
+        depth = max(2, int(np.log2(n)))
+        oversample = max(2, n // (2 ** depth))
+
+        t = time.perf_counter()
+        harris(A, B, depth, oversample=oversample)
+        t_h = time.perf_counter() - t
+
+        t = time.perf_counter()
+        balanced_hash_bmm(A, B, depth, num_hashes=num_hashes, oversample=oversample)
+        t_bh = time.perf_counter() - t
+
+        naive_times.append(t_naive)
+        strassen_times.append(t_strassen)
+        cuda_times.append(t_cuda if t_cuda is not None else np.nan)
+        harris_times.append(t_h)
+        bh_times.append(t_bh)
+
+        naive_txt = f"{t_naive:>10.5f}" if np.isfinite(t_naive) else f"{'SKIP':>10}"
+        cuda_txt = f"{t_cuda:>13.5f}" if t_cuda is not None else f"{'N/A':>13}"
+        print(f"{n:>6} | {naive_txt} | {t_strassen:>12.5f} | {cuda_txt} | {t_h:>10.5f} | {t_bh:>10.5f}")
+
+    # Figure 1: absolute runtimes across non-CUDA algorithms.
+    fig, ax = plt.subplots(figsize=(10, 5))
+    ax.plot(sizes, naive_times, 'x-', label='Naive')
+    ax.plot(sizes, strassen_times, 'o-', label='Strassen')
+    ax.plot(sizes, harris_times, '^-', label='Harris')
+    ax.plot(sizes, bh_times, 'v-', label='Balanced Hash')
+    ax.set_yscale('log')
+    ax.set_xlabel('Matrix size n')
+    ax.set_ylabel('Time (seconds, log scale)')
+    ax.set_title('High-Order Matrix Benchmark')
+    ax.grid(True, alpha=0.3, which='both')
+    ax.legend()
+    plt.tight_layout()
+    plt.savefig('results/high_order_results.png', dpi=150)
+    if 'agg' not in plt.get_backend().lower():
+        plt.show()
+    print("Saved: results/high_order_results.png")
+
+    # Figure 2: requested multi-algorithm runtime differences (non-CUDA).
+    baseline = np.array(strassen_times, dtype=np.float64)
+    baseline_label = 'Strassen'
+
+    naive_diff = np.array(naive_times, dtype=np.float64) - baseline
+    strassen_diff = np.array(strassen_times, dtype=np.float64) - baseline
+    harris_diff = np.array(harris_times, dtype=np.float64) - baseline
+    bh_diff = np.array(bh_times, dtype=np.float64) - baseline
+
+    fig_diff, ax_diff = plt.subplots(figsize=(10, 5))
+    ax_diff.plot(sizes, naive_diff, 'x-', label=f'Naive - {baseline_label}')
+    ax_diff.plot(sizes, strassen_diff, 'o-', label=f'Strassen - {baseline_label}')
+    ax_diff.plot(sizes, harris_diff, '^-', label=f'Harris - {baseline_label}')
+    ax_diff.plot(sizes, bh_diff, 'v-', label=f'Balanced Hash - {baseline_label}')
+    ax_diff.axhline(0.0, color='gray', linestyle='--', linewidth=1)
+    ax_diff.set_xlabel('Matrix size n')
+    ax_diff.set_ylabel('Runtime difference (seconds)')
+    ax_diff.set_title(f'Multi-Algorithm Runtime Difference vs {baseline_label}')
+    ax_diff.grid(True, alpha=0.3)
+    ax_diff.legend()
+    plt.tight_layout()
+    plt.savefig('results/high_order_runtime_difference.png', dpi=170)
+    if 'agg' not in plt.get_backend().lower():
+        plt.show()
+    print("Saved: results/high_order_runtime_difference.png")
+
+
+def run_gpu_exact_scaling_experiment(sizes, density=0.1, warmup=2, repeats=3):
+    if cp is None:
+        raise RuntimeError("GPU exact scaling mode requires CuPy. Install cupy-cuda12x.")
+
+    os.makedirs('results', exist_ok=True)
+    print(f"\n{'n':>6} | {'CPU exact avg(s)':>16} | {'CUDA exact avg(s)':>17} | {'Diff CPU-CUDA (s)':>18}")
+    print("-" * 70)
+
+    cpu_times = []
+    cuda_times = []
+    runtime_diffs = []
+
+    for n in sizes:
+        A = make_matrix(n, density)
+        B = make_matrix(n, density)
+
+        # CPU average timing
+        cpu_runs = []
+        for _ in range(repeats):
+            t0 = time.perf_counter()
+            exact_bmm(A, B)
+            cpu_runs.append(time.perf_counter() - t0)
+        t_cpu = float(np.mean(cpu_runs))
+
+        # GPU setup and warmup to remove first-call overhead from measured runs
+        A_gpu = cp.asarray(A, dtype=cp.int8)
+        B_gpu = cp.asarray(B, dtype=cp.int8)
+        for _ in range(warmup):
+            _ = (A_gpu @ B_gpu) > 0
+        cp.cuda.Stream.null.synchronize()
+
+        # GPU average timing using CUDA events
+        cuda_runs = []
+        for _ in range(repeats):
+            start = cp.cuda.Event()
+            end = cp.cuda.Event()
+            start.record()
+            _ = (A_gpu @ B_gpu) > 0
+            end.record()
+            end.synchronize()
+            cuda_runs.append(cp.cuda.get_elapsed_time(start, end) / 1000.0)
+        t_cuda = float(np.mean(cuda_runs))
+
+        runtime_diff = t_cpu - t_cuda
+
+        cpu_times.append(t_cpu)
+        cuda_times.append(t_cuda)
+        runtime_diffs.append(runtime_diff)
+
+        print(f"{n:>6} | {t_cpu:>16.6f} | {t_cuda:>17.6f} | {runtime_diff:>18.6f}")
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5))
+
+    ax1.plot(sizes, cpu_times, 'o-', color='tab:blue', label='CPU exact avg')
+    ax1.plot(sizes, cuda_times, 's-', color='tab:orange', label='CUDA exact avg')
+    ax1.set_yscale('log')
+    ax1.set_xlabel('Matrix size n')
+    ax1.set_ylabel('Time (seconds, log scale)')
+    ax1.set_title('CPU vs CUDA Exact Runtime')
+    ax1.grid(True, alpha=0.3, which='both')
+    ax1.legend()
+
+    ax2.plot(sizes, runtime_diffs, 'd-', color='tab:green', label='CPU-CUDA runtime difference')
+    ax2.axhline(0.0, color='gray', linestyle='--', linewidth=1)
+    ax2.set_xlabel('Matrix size n')
+    ax2.set_ylabel('Time difference (seconds)')
+    ax2.set_title('Runtime Difference Between Algorithms')
+    ax2.grid(True, alpha=0.3)
+    ax2.legend()
+
+    plt.tight_layout()
+    plt.savefig('results/gpu_exact_scaling.png', dpi=170)
+    if 'agg' not in plt.get_backend().lower():
+        plt.show()
+    print("Saved: results/gpu_exact_scaling.png")
+
+
+def _parse_sizes(raw):
+    return [int(x.strip()) for x in raw.split(',') if x.strip()]
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Opportunistic BMM experiments')
+    parser.add_argument('--mode', choices=['small', 'snap', 'high', 'gpu-exact', 'all'], default='small')
+    parser.add_argument('--sizes', default='4,8,16,32',
+                        help='Comma-separated matrix sizes (used by small/high mode).')
+    parser.add_argument('--density', type=float, default=0.5)
+    parser.add_argument('--kk-iterations', type=int, default=1,
+                        help='KK boosting passes. Default=1 (no redundant reruns).')
+    parser.add_argument('--num-hashes', type=int, default=1,
+                        help='Balanced hash repeats. Default=1 (single pass).')
+    parser.add_argument('--use-cuda', action='store_true',
+                        help='Enable CUDA exact BMM via CuPy.')
+    parser.add_argument('--naive-max-n', type=int, default=256,
+                        help='Largest n for running naive_bmm in high mode (larger sizes are skipped).')
+    parser.add_argument('--warmup', type=int, default=2,
+                        help='GPU warmup runs for gpu-exact mode.')
+    parser.add_argument('--repeats', type=int, default=3,
+                        help='Averaged repeats for timing in gpu-exact mode.')
+    args = parser.parse_args()
+
+    sizes = _parse_sizes(args.sizes)
+
+    if args.mode in ('small', 'all'):
+        run_experiment(
+            sizes=sizes,
+            density=args.density,
+            kk_iterations=args.kk_iterations,
+            num_hashes=args.num_hashes,
+            use_cuda=args.use_cuda,
+        )
+
+    if args.mode in ('snap', 'all'):
+        run_snap_experiment(kk_iterations=args.kk_iterations, num_hashes=args.num_hashes)
+
+    if args.mode in ('high', 'all'):
+        run_high_order_experiment(
+            sizes=sizes,
+            density=args.density,
+            use_cuda=args.use_cuda,
+            num_hashes=args.num_hashes,
+            naive_max_n=args.naive_max_n,
+        )
+
+    if args.mode in ('gpu-exact', 'all'):
+        run_gpu_exact_scaling_experiment(
+            sizes=sizes,
+            density=args.density,
+            warmup=args.warmup,
+            repeats=args.repeats,
+        )
+
+
+if __name__ == '__main__':
+    main()
