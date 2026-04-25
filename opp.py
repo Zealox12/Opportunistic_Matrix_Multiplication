@@ -732,6 +732,10 @@ def run_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hashes=1, 
     cuda_times = []
     harris_times = []
     bh_times = []
+    naive_failures = []
+    strassen_failures = []
+    harris_failures = []
+    bh_failures = []
 
     for n in sizes:
         A = make_matrix(n, density)
@@ -740,9 +744,10 @@ def run_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hashes=1, 
         # Naive can be prohibitively slow at larger n; skip after threshold.
         if n <= naive_max_n:
             t = time.perf_counter()
-            naive_bmm(A, B)
+            C_naive = naive_bmm(A, B)
             t_naive = time.perf_counter() - t
         else:
+            C_naive = None
             t_naive = np.nan
 
         t = time.perf_counter()
@@ -761,12 +766,22 @@ def run_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hashes=1, 
         oversample = max(2, n // (2 ** depth))
 
         t = time.perf_counter()
-        harris(A, B, depth, oversample=oversample)
+        C_h = harris(A, B, depth, oversample=oversample)
         t_h = time.perf_counter() - t
 
         t = time.perf_counter()
-        balanced_hash_bmm(A, B, depth, num_hashes=num_hashes, oversample=oversample)
+        C_bh = balanced_hash_bmm(A, B, depth, num_hashes=num_hashes, oversample=oversample)
         t_bh = time.perf_counter() - t
+
+        # Strassen here is exact boolean matrix multiplication for this experiment setup.
+        C_exact = C_strassen
+        if C_naive is not None:
+            naive_failures.append(failure_rate(C_naive, C_exact))
+        else:
+            naive_failures.append(np.nan)
+        strassen_failures.append(failure_rate(C_strassen, C_exact))
+        harris_failures.append(failure_rate(C_h, C_exact))
+        bh_failures.append(failure_rate(C_bh, C_exact))
 
         naive_times.append(t_naive)
         strassen_times.append(t_strassen)
@@ -821,6 +836,24 @@ def run_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hashes=1, 
     if 'agg' not in plt.get_backend().lower():
         plt.show()
     print("Saved: results/high_order_runtime_difference.png")
+
+    # Figure 3: accuracy via failure rate (lower is better).
+    fig_fail, ax_fail = plt.subplots(figsize=(10, 5))
+    ax_fail.plot(sizes, naive_failures, 'x-', label='Naive failure rate')
+    ax_fail.plot(sizes, strassen_failures, 'o-', label='Strassen failure rate')
+    ax_fail.plot(sizes, harris_failures, '^-', label='Harris failure rate')
+    ax_fail.plot(sizes, bh_failures, 'v-', label='Balanced Hash failure rate')
+    ax_fail.set_xlabel('Matrix size n')
+    ax_fail.set_ylabel('Failure rate')
+    ax_fail.set_title('High-Order Accuracy (Failure Rate)')
+    ax_fail.set_ylim(0.0, 1.0)
+    ax_fail.grid(True, alpha=0.3)
+    ax_fail.legend()
+    plt.tight_layout()
+    plt.savefig('results/high_order_failure_rate.png', dpi=170)
+    if 'agg' not in plt.get_backend().lower():
+        plt.show()
+    print("Saved: results/high_order_failure_rate.png")
 
 
 def run_gpu_exact_scaling_experiment(sizes, density=0.1, warmup=2, repeats=3):
