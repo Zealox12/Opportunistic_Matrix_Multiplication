@@ -367,12 +367,165 @@ def harris_dependent_rounding(A, B, depth, oversample=None):
         result[F1[x], F2[y]] = 1
     return result
 
-def run_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1, use_cuda=False):
+def run_step1_experiment(sizes=None, density=0.5, kk_iterations=1):
+    """Step 1: Benchmark 4 basic algorithms (naive, strassen, kk, harris)"""
     if sizes is None:
         sizes = [4, 8, 16, 32]
 
-    times    = {alg: [] for alg in ['naive', 'strassen', 'gf2_bitslice', 'gf2_m4rm',
-                                    'kk', 'harris', 'harris_dr']}
+    os.makedirs('results/step_1', exist_ok=True)
+
+    times    = {alg: [] for alg in ['naive', 'strassen', 'kk', 'harris']}
+    failures = {'kk': [], 'harris': []}
+
+    print(f"{'n':>4} | {'Naive(s)':>10} | {'Strassen(s)':>12} | "
+        f"{'KK(s)':>8} | {'Harris(s)':>10} | "
+        f"{'KK fail':>8} | {'Harris fail':>12}")
+    print("-" * 90)
+
+    for n in sizes:
+        depth = max(2, int(np.log2(n)))
+
+        A = make_matrix(n, density)
+        B = make_matrix(n, density)
+        C_exact = exact_bmm(A, B)
+
+        # Naive
+        t = time.perf_counter()
+        naive_bmm(A, B)
+        times['naive'].append(time.perf_counter() - t)
+
+        # Strassen
+        t = time.perf_counter()
+        strassen_bmm(A, B)
+        times['strassen'].append(time.perf_counter() - t)
+
+        # KK
+        t = time.perf_counter()
+        C_kk = kk(A, B, depth, iterations=kk_iterations)
+        times['kk'].append(time.perf_counter() - t)
+        failures['kk'].append(failure_rate(C_kk, C_exact))
+
+        # Harris
+        oversample = max(2, n // (2 ** depth))
+        t = time.perf_counter()
+        C_h = harris(A, B, depth, oversample=oversample)
+        times['harris'].append(time.perf_counter() - t)
+        failures['harris'].append(failure_rate(C_h, C_exact))
+
+        print(f"{n:>4} | "
+              f"{times['naive'][-1]:>10.5f} | "
+              f"{times['strassen'][-1]:>12.5f} | "
+              f"{times['kk'][-1]:>8.5f} | "
+              f"{times['harris'][-1]:>10.5f} | "
+              f"{failures['kk'][-1]:>8.3f} | "
+              f"{failures['harris'][-1]:>12.3f}")
+
+    # Plot
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5))
+
+    ax1.plot(sizes, times['naive'],    'o-', color='red',    label='Naive O(n³)')
+    ax1.plot(sizes, times['strassen'], 's-', color='blue',   label='Strassen (NumPy)')
+    ax1.plot(sizes, times['kk'],       '^-', color='green',  label='KK')
+    ax1.plot(sizes, times['harris'],   'D-', color='orange', label='Harris 2023')
+    ax1.set_xlabel('Matrix size n')
+    ax1.set_ylabel('Time (seconds)')
+    ax1.set_title('Runtime Comparison (Step 1)')
+    ax1.legend()
+    ax1.grid(True, alpha=0.3)
+
+    ax2.plot(sizes, failures['kk'],     '^-', color='green',  label='KK')
+    ax2.plot(sizes, failures['harris'], 'D-', color='orange', label='Harris 2023')
+    ax2.axhline(y=0, color='gray', linestyle='--', label='Naive/Strassen (exact)')
+    ax2.set_xlabel('Matrix size n')
+    ax2.set_ylabel('Failure rate')
+    ax2.set_title('Failure Rate Comparison (Step 1)')
+    ax2.legend()
+    ax2.grid(True, alpha=0.3)
+
+    plt.tight_layout()
+    plt.savefig('results/step_1/results.png', dpi=150)
+    if 'agg' not in plt.get_backend().lower():
+        plt.show()
+    print("\nPlot saved as results/step_1/results.png")
+
+
+def run_step1_gf2_experiment(sizes=None, density=0.5):
+    """Step 1 GF(2): Benchmark GF(2) optimizations (Bitslice, 4-Russians) vs Step 1 baseline"""
+    if sizes is None:
+        sizes = [4, 8, 16, 32]
+
+    os.makedirs('results/step_1_gf2', exist_ok=True)
+
+    times = {alg: [] for alg in ['naive', 'strassen', 'bitslice', 'm4rm']}
+    
+    print(f"\n{'n':>4} | {'Naive(s)':>10} | {'Strassen(s)':>12} | "
+        f"{'Bitslice(s)':>12} | {'M4RM(s)':>10}")
+    print("-" * 70)
+
+    for n in sizes:
+        A = make_matrix(n, density)
+        B = make_matrix(n, density)
+        C_exact_gf2 = exact_gf2_bmm(A, B)
+
+        # Naive
+        t = time.perf_counter()
+        naive_bmm(A, B)
+        times['naive'].append(time.perf_counter() - t)
+
+        # Strassen
+        t = time.perf_counter()
+        strassen_bmm(A, B)
+        times['strassen'].append(time.perf_counter() - t)
+
+        # GF(2) Bitsliced
+        t = time.perf_counter()
+        C_bitslice = gf2_bitslice_bmm(A, B)
+        times['bitslice'].append(time.perf_counter() - t)
+
+        # Four Russians (M4RM)
+        t = time.perf_counter()
+        C_m4rm = gf2_m4rm_bmm(A, B, t=4)
+        times['m4rm'].append(time.perf_counter() - t)
+
+        # Verify correctness
+        assert np.array_equal(C_bitslice, C_exact_gf2), "Bitslice mismatch"
+        assert np.array_equal(C_m4rm, C_exact_gf2), "M4RM mismatch"
+
+        print(f"{n:>4} | "
+              f"{times['naive'][-1]:>10.5f} | "
+              f"{times['strassen'][-1]:>12.5f} | "
+              f"{times['bitslice'][-1]:>12.5f} | "
+              f"{times['m4rm'][-1]:>10.5f}")
+
+    # Plot: Compare GF(2) methods with Step 1 baseline
+    fig, ax = plt.subplots(figsize=(12, 6))
+    
+    ax.plot(sizes, times['naive'],    'o-', color='red',    label='Naive O(n³)', linewidth=2)
+    ax.plot(sizes, times['strassen'], 's-', color='blue',   label='Strassen (NumPy)', linewidth=2)
+    ax.plot(sizes, times['bitslice'], 'x-', color='purple', label='GF(2) Bitslice', linewidth=2)
+    ax.plot(sizes, times['m4rm'],     'P-', color='black',  label='GF(2) M4RM', linewidth=2)
+    
+    ax.set_xlabel('Matrix size n', fontsize=11)
+    ax.set_ylabel('Time (seconds)', fontsize=11)
+    ax.set_title('Step 1 GF(2) Optimizations vs Baseline', fontsize=12)
+    ax.legend(fontsize=10)
+    ax.grid(True, alpha=0.3)
+    
+    plt.tight_layout()
+    plt.savefig('results/step_1_gf2/results.png', dpi=150)
+    if 'agg' not in plt.get_backend().lower():
+        plt.show()
+    print("Plot saved as results/step_1_gf2/results.png")
+
+
+def run_step2_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1, use_cuda=False):
+    """Step 2: Benchmark 5 algorithms with dependent rounding + GF(2) methods"""
+    if sizes is None:
+        sizes = [4, 8, 16, 32]
+
+    os.makedirs('results/step_2', exist_ok=True)
+
+    times    = {alg: [] for alg in ['naive', 'strassen', 'bitslice', 'm4rm', 'kk', 'harris', 'harris_dr']}
     if use_cuda:
         times['cuda_exact'] = []
     failures = {'kk': [], 'harris': [], 'harris_dr': []}
@@ -383,7 +536,6 @@ def run_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1, use_c
     print("-" * 162)
 
     for n in sizes:
-        # depth scales with n so both algorithms have fair recursion depth
         depth = max(2, int(np.log2(n)))
 
         A = make_matrix(n, density)
@@ -401,24 +553,23 @@ def run_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1, use_c
         strassen_bmm(A, B)
         times['strassen'].append(time.perf_counter() - t)
 
-        # GF(2) bitsliced
+        # GF(2) Bitsliced
         t = time.perf_counter()
         C_bitslice = gf2_bitslice_bmm(A, B)
-        times['gf2_bitslice'].append(time.perf_counter() - t)
+        times['bitslice'].append(time.perf_counter() - t)
 
         # Four Russians (M4RM)
         t = time.perf_counter()
         C_m4rm = gf2_m4rm_bmm(A, B, t=4)
-        times['gf2_m4rm'].append(time.perf_counter() - t)
+        times['m4rm'].append(time.perf_counter() - t)
 
-        # KK - single pass by default; tune with kk_iterations if needed.
+        # KK
         t = time.perf_counter()
         C_kk = kk(A, B, depth, iterations=kk_iterations)
         times['kk'].append(time.perf_counter() - t)
         failures['kk'].append(failure_rate(C_kk, C_exact))
 
-        # Harris — single pass, no boosting, just scaled oversample
-        # This is the honest single-iteration Harris as described in the paper
+        # Harris
         oversample = max(2, n // (2 ** depth))
         t = time.perf_counter()
         C_h = harris(A, B, depth, oversample=oversample)
@@ -441,8 +592,8 @@ def run_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1, use_c
         print(f"{n:>4} | "
               f"{times['naive'][-1]:>10.5f} | "
               f"{times['strassen'][-1]:>12.5f} | "
-              f"{times['gf2_bitslice'][-1]:>12.5f} | "
-              f"{times['gf2_m4rm'][-1]:>10.5f} | "
+              f"{times['bitslice'][-1]:>12.5f} | "
+              f"{times['m4rm'][-1]:>10.5f} | "
               f"{times['kk'][-1]:>8.5f} | "
               f"{times['harris'][-1]:>10.5f} | "
               f"{times['harris_dr'][-1]:>12.5f} | "
@@ -456,20 +607,20 @@ def run_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1, use_c
             print("Warning: M4RM result differs from exact_gf2_bmm")
 
     # Plot
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
 
     ax1.plot(sizes, times['naive'],    'o-', color='red',    label='Naive O(n³)')
     ax1.plot(sizes, times['strassen'], 's-', color='blue',   label='Strassen (NumPy)')
-    ax1.plot(sizes, times['gf2_bitslice'], 'x-', color='purple', label='GF(2) Bitslice')
-    ax1.plot(sizes, times['gf2_m4rm'], 'P-', color='black',  label='GF(2) M4RM')
+    ax1.plot(sizes, times['bitslice'], 'x-', color='purple', label='GF(2) Bitslice')
+    ax1.plot(sizes, times['m4rm'],     'P-', color='black',  label='GF(2) M4RM')
     ax1.plot(sizes, times['kk'],       '^-', color='green',  label='KK')
     ax1.plot(sizes, times['harris'],   'D-', color='orange', label='Harris 2023')
-    ax1.plot(sizes, times['harris_dr'], '*-', color='teal', label='Harris DR (Sec 8)')
+    ax1.plot(sizes, times['harris_dr'], '*-', color='teal',  label='Harris DR (Sec 8)')
     if use_cuda:
         ax1.plot(sizes, times['cuda_exact'], 'o--', color='magenta', label='CUDA exact')
     ax1.set_xlabel('Matrix size n')
     ax1.set_ylabel('Time (seconds)')
-    ax1.set_title('Runtime Comparison')
+    ax1.set_title('Runtime Comparison (Step 2)')
     ax1.legend()
     ax1.grid(True, alpha=0.3)
 
@@ -479,27 +630,28 @@ def run_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1, use_c
     ax2.axhline(y=0, color='gray', linestyle='--', label='Naive/Strassen (exact)')
     ax2.set_xlabel('Matrix size n')
     ax2.set_ylabel('Failure rate')
-    ax2.set_title('Failure Rate Comparison')
+    ax2.set_title('Failure Rate Comparison (Step 2)')
     ax2.legend()
     ax2.grid(True, alpha=0.3)
 
     plt.tight_layout()
-    plt.savefig('results/results.png', dpi=150)
+    plt.savefig('results/step_2/results.png', dpi=150)
     if 'agg' not in plt.get_backend().lower():
         plt.show()
-    print("\nPlot saved as results.png")
+    print("\nPlot saved as results/step_2/results.png")
 
 
-def run_snap_experiment(kk_iterations=1, num_hashes=1):
+def run_step3_snap_experiment(kk_iterations=1, num_hashes=1):
+    """Step 3 SNAP: Benchmark algorithms on SNAP graph + GF(2) methods"""
     url = "https://snap.stanford.edu/data/ca-GrQc.txt.gz"
     filepath = "ca-GrQc.txt"
     download_snap_graph(url, filepath)
-    os.makedirs('results', exist_ok=True)
+    os.makedirs('results/step_3_snap', exist_ok=True)
 
     # Storage across all sizes for the line plot
     all_sizes  = []
-    all_kk_t,  all_harris_t,  all_dr_t  = [], [], []
-    all_kk_f,  all_harris_f,  all_dr_f  = [], [], []
+    all_kk_t,  all_harris_t,  all_dr_t, all_bitslice_t, all_m4rm_t = [], [], [], [], []
+    all_kk_f,  all_harris_f,  all_dr_f = [], [], []
 
     # We will also keep the last iteration's results dict for the bar chart
     last_results = {}
@@ -507,28 +659,28 @@ def run_snap_experiment(kk_iterations=1, num_hashes=1):
     last_A       = None
     last_n       = None
 
-    print(f"\n{'n':>4} | {'KK(s)':>8} | {'Harris(s)':>10} | {'DR(s)':>8} | "
-        f"{'KK fail':>8} | {'Harris fail':>12} | {'DR fail':>10}")
-    print("-" * 71)
+    print(f"\n{'n':>4} | {'Bitslice(s)':>12} | {'M4RM(s)':>10} | {'KK(s)':>8} | {'Harris(s)':>10} | {'DR(s)':>8}")
+    print("-" * 75)
 
     for max_nodes in [8, 16, 32, 64]:
         A, n, n_orig = load_snap_adjacency(filepath, max_nodes=max_nodes)
         B = A.copy()
         depth    = max(2, int(np.log2(n)))
         C_exact  = exact_bmm(A, B)
+        C_exact_gf2 = exact_gf2_bmm(A, B)
         oversample = max(2, n // (2 ** depth))
 
         results = {}
 
-        # Naive
+        # GF(2) Bitsliced
         t = time.perf_counter()
-        naive_bmm(A, B)
-        results['naive'] = {'time': time.perf_counter() - t, 'fail': 0.0}
+        C_bitslice = gf2_bitslice_bmm(A, B)
+        results['bitslice'] = {'time': time.perf_counter() - t}
 
-        # Strassen
+        # Four Russians (M4RM)
         t = time.perf_counter()
-        strassen_bmm(A, B)
-        results['strassen'] = {'time': time.perf_counter() - t, 'fail': 0.0}
+        C_m4rm = gf2_m4rm_bmm(A, B, t=4)
+        results['m4rm'] = {'time': time.perf_counter() - t}
 
         # KK
         t = time.perf_counter()
@@ -555,20 +707,21 @@ def run_snap_experiment(kk_iterations=1, num_hashes=1):
 
         # Print this size's row
         print(f"{n:>4} | "
+            f"{results['bitslice']['time']:>12.4f} | "
+            f"{results['m4rm']['time']:>10.4f} | "
             f"{results['kk']['time']:>8.4f} | "
             f"{results['harris']['time']:>10.4f} | "
-            f"{results['harris_dr']['time']:>8.4f} | "
-            f"{results['kk']['fail']:>8.3f} | "
-            f"{results['harris']['fail']:>12.3f} | "
-            f"{results['harris_dr']['fail']:>10.3f}")
+            f"{results['harris_dr']['time']:>8.4f}")
 
         # Accumulate for line plots
         all_sizes.append(n)
+        all_bitslice_t.append(results['bitslice']['time'])
+        all_m4rm_t.append(results['m4rm']['time'])
         all_kk_t.append(results['kk']['time'])
         all_harris_t.append(results['harris']['time'])
+        all_dr_t.append(results['harris_dr']['time'])
         all_kk_f.append(results['kk']['fail'])
         all_harris_f.append(results['harris']['fail'])
-        all_dr_t.append(results['harris_dr']['time'])
         all_dr_f.append(results['harris_dr']['fail'])
 
         # Keep last iteration for bar chart
@@ -577,22 +730,24 @@ def run_snap_experiment(kk_iterations=1, num_hashes=1):
         last_A       = A
         last_n       = n
 
-    # ── FIGURE 1: line plots across all sizes (mirrors run_experiment style) ──
-    fig1, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5))
-    fig1.suptitle('SNAP Graph (ca-GrQc) — Results Across Sizes', fontsize=13)
+    # ── FIGURE 1: line plots across all sizes ──
+    fig1, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+    fig1.suptitle('SNAP Graph (ca-GrQc) — Results Across Sizes (Step 3)', fontsize=13)
 
-    ax1.plot(all_sizes, all_kk_t,     '^-', color='green',  label='KK')
-    ax1.plot(all_sizes, all_harris_t, 'D-', color='orange', label='Harris 2023')
-    ax1.plot(all_sizes, all_dr_t, '*-', color='teal', label='Harris DR (Sec 8)')
+    ax1.plot(all_sizes, all_bitslice_t, 'x-', color='purple', label='GF(2) Bitslice')
+    ax1.plot(all_sizes, all_m4rm_t,     'P-', color='black',  label='GF(2) M4RM')
+    ax1.plot(all_sizes, all_kk_t,       '^-', color='green',  label='KK')
+    ax1.plot(all_sizes, all_harris_t,   'D-', color='orange', label='Harris 2023')
+    ax1.plot(all_sizes, all_dr_t,       '*-', color='teal',   label='Harris DR (Sec 8)')
     ax1.set_xlabel('Matrix size n')
     ax1.set_ylabel('Time (seconds)')
     ax1.set_title('Runtime vs Size (SNAP)')
     ax1.legend()
     ax1.grid(True, alpha=0.3)
 
-    ax2.plot(all_sizes, all_kk_f,     '^-', color='green',  label='KK')
-    ax2.plot(all_sizes, all_harris_f, 'D-', color='orange', label='Harris 2023')
-    ax2.plot(all_sizes, all_dr_f, '*-', color='teal', label='Harris DR (Sec 8)')
+    ax2.plot(all_sizes, all_kk_f,       '^-', color='green',  label='KK')
+    ax2.plot(all_sizes, all_harris_f,   'D-', color='orange', label='Harris 2023')
+    ax2.plot(all_sizes, all_dr_f,       '*-', color='teal',   label='Harris DR (Sec 8)')
     ax2.axhline(y=0, color='gray', linestyle='--', label='Exact (reference)')
     ax2.set_xlabel('Matrix size n')
     ax2.set_ylabel('Failure rate')
@@ -601,21 +756,20 @@ def run_snap_experiment(kk_iterations=1, num_hashes=1):
     ax2.grid(True, alpha=0.3)
 
     plt.tight_layout()
-    plt.savefig('results/snap_results.png', dpi=150, bbox_inches='tight')
+    plt.savefig('results/step_3_snap/snap_results.png', dpi=150, bbox_inches='tight')
     if 'agg' not in plt.get_backend().lower():
         plt.show()
-    print("Saved: results/snap_results.png")
+    print("Saved: results/step_3_snap/snap_results.png")
 
     # ── FIGURE 2: bar chart for n=64 only ──
     alg_names  = list(last_results.keys())
     times_list = [last_results[a]['time'] for a in alg_names]
-    fails_list = [last_results[a]['fail']  for a in alg_names]
-    colors = ['red', 'blue', 'green', 'orange', 'teal']
+    colors = ['purple', 'black', 'green', 'orange', 'teal']
     density    = last_A[:last_n_orig, :last_n_orig].sum() / (last_n_orig * last_n_orig)
 
-    fig2, (ax3, ax4) = plt.subplots(1, 2, figsize=(13, 6))
-    fig2.suptitle(f'SNAP Graph Results at n={last_n_orig} (density={density:.4f})',
-                  fontsize=13, y=1.01)
+    fig2, ax3 = plt.subplots(figsize=(10, 5))
+    fig2.suptitle(f'SNAP Graph Results at n={last_n_orig} (density={density:.4f}, Step 3)',
+                  fontsize=12)
 
     bars = ax3.bar(alg_names, times_list, color=colors, alpha=0.8, edgecolor='black')
     ax3.set_xlabel('Algorithm')
@@ -626,153 +780,150 @@ def run_snap_experiment(kk_iterations=1, num_hashes=1):
         ax3.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.05,
                  f'{tv:.3f}s', ha='center', va='bottom', fontsize=9)
 
-    bars2 = ax4.bar(alg_names, fails_list, color=colors, alpha=0.8, edgecolor='black')
-    ax4.set_xlabel('Algorithm')
-    ax4.set_ylabel('Failure rate')
-    ax4.set_title('Failure Rate on SNAP Graph (n=64)')
-    ax4.set_ylim(0, 1.0)
-    ax4.axhline(y=0, color='gray', linestyle='--', linewidth=1)
-    ax4.grid(True, alpha=0.3, axis='y')
-    for bar, fv in zip(bars2, fails_list):
-        ax4.text(bar.get_x() + bar.get_width()/2, fv + 0.02,
-                 f'{fv:.3f}', ha='center', va='bottom', fontsize=9)
-
-    plt.tight_layout(rect=[0, 0, 1, 0.97])
-    plt.savefig('results/snap_bar.png', dpi=150, bbox_inches='tight')
+    plt.tight_layout()
+    plt.savefig('results/step_3_snap/snap_bar.png', dpi=150, bbox_inches='tight')
     if 'agg' not in plt.get_backend().lower():
         plt.show()
-    print("Saved: results/snap_bar.png")
+    print("Saved: results/step_3_snap/snap_bar.png")
 
     return last_results
 
-def run_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hashes=1, naive_max_n=256):
-    os.makedirs('results', exist_ok=True)
-    print(f"\n{'n':>6} | {'Naive(s)':>10} | {'Strassen(s)':>12} | {'CUDA exact(s)':>13} | {'Harris(s)':>10}")
-    print("-" * 70)
+def run_step4_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hashes=1, naive_max_n=256):
+    """Step 4 High-order: Benchmark algorithms at higher dimensions + GF(2) methods"""
+    os.makedirs('results/step_4_high_order', exist_ok=True)
+    
+    times = {alg: [] for alg in ['naive', 'strassen', 'bitslice', 'm4rm', 'kk', 'harris', 'harris_dr']}
+    failures = {alg: [] for alg in ['kk', 'harris', 'harris_dr']}
 
-    naive_times = []
-    strassen_times = []
-    cuda_times = []
-    harris_times = []
-    naive_failures = []
-    strassen_failures = []
-    harris_failures = []
+    print(f"\n{'n':>6} | {'Bitslice(s)':>12} | {'M4RM(s)':>10} | {'Strassen(s)':>12} | "
+          f"{'KK(s)':>8} | {'Harris(s)':>10} | {'DR(s)':>8}")
+    print("-" * 90)
 
     for n in sizes:
         A = make_matrix(n, density)
         B = make_matrix(n, density)
 
-        # Naive can be prohibitively slow at larger n; skip after threshold.
+        depth = max(2, int(np.log2(n)))
+        C_exact = exact_bmm(A, B)
+        C_exact_gf2 = exact_gf2_bmm(A, B)
+        oversample = max(2, n // (2 ** depth))
+
+        row = [n]
+
+        # GF(2) Bitsliced
+        t = time.perf_counter()
+        C_bitslice = gf2_bitslice_bmm(A, B)
+        t_bitslice = time.perf_counter() - t
+        times['bitslice'].append(t_bitslice)
+        row.append(f"{t_bitslice:>12.4f}")
+
+        # Four Russians (M4RM)
+        t = time.perf_counter()
+        C_m4rm = gf2_m4rm_bmm(A, B, t=4)
+        t_m4rm = time.perf_counter() - t
+        times['m4rm'].append(t_m4rm)
+        row.append(f"{t_m4rm:>10.4f}")
+
+        # Strassen (only if n <= naive_max_n since it's still O(n^log_2(7)))
+        if n <= naive_max_n:
+            t = time.perf_counter()
+            C_strassen = strassen_bmm(A, B)
+            t_strassen = time.perf_counter() - t
+            times['strassen'].append(t_strassen)
+            row.append(f"{t_strassen:>12.4f}")
+        else:
+            times['strassen'].append(np.nan)
+            row.append(f"{'N/A':>12}")
+
+        # Naive (only for small n)
         if n <= naive_max_n:
             t = time.perf_counter()
             C_naive = naive_bmm(A, B)
-            t_naive = time.perf_counter() - t
+            times['naive'].append(time.perf_counter() - t)
         else:
-            C_naive = None
-            t_naive = np.nan
+            times['naive'].append(np.nan)
 
+        # KK
         t = time.perf_counter()
-        C_strassen = strassen_bmm(A, B)
-        t_strassen = time.perf_counter() - t
+        C_kk = kk(A, B, depth, iterations=1)
+        t_kk = time.perf_counter() - t
+        times['kk'].append(t_kk)
+        failures['kk'].append(failure_rate(C_kk, C_exact))
+        row.append(f"{t_kk:>8.4f}")
 
-        t_cuda = None
-        if use_cuda:
-            C_cuda, t_cuda = benchmark_exact_bmm_cuda(A, B)
-            if t_cuda is None:
-                raise RuntimeError("--use-cuda was provided but CuPy/CUDA is unavailable.")
-            if not np.array_equal(C_cuda, C_strassen):
-                print(f"Warning: CUDA exact mismatch at n={n}")
-
-        depth = max(2, int(np.log2(n)))
-        oversample = max(2, n // (2 ** depth))
-
+        # Harris
         t = time.perf_counter()
         C_h = harris(A, B, depth, oversample=oversample)
-        t_h = time.perf_counter() - t
+        t_harris = time.perf_counter() - t
+        times['harris'].append(t_harris)
+        failures['harris'].append(failure_rate(C_h, C_exact))
+        row.append(f"{t_harris:>10.4f}")
 
-        # Strassen here is exact boolean matrix multiplication for this experiment setup.
-        C_exact = C_strassen
-        if C_naive is not None:
-            naive_failures.append(failure_rate(C_naive, C_exact))
-        else:
-            naive_failures.append(np.nan)
-        strassen_failures.append(failure_rate(C_strassen, C_exact))
-        harris_failures.append(failure_rate(C_h, C_exact))
+        # Harris DR
+        t = time.perf_counter()
+        C_dr = harris_dependent_rounding(A, B, depth, oversample=oversample)
+        t_dr = time.perf_counter() - t
+        times['harris_dr'].append(t_dr)
+        failures['harris_dr'].append(failure_rate(C_dr, C_exact))
+        row.append(f"{t_dr:>8.4f}")
 
-        naive_times.append(t_naive)
-        strassen_times.append(t_strassen)
-        cuda_times.append(t_cuda if t_cuda is not None else np.nan)
-        harris_times.append(t_h)
+        print(f"{n:>6} | " + " | ".join(str(x) for x in row[1:]))
 
-        naive_txt = f"{t_naive:>10.5f}" if np.isfinite(t_naive) else f"{'SKIP':>10}"
-        cuda_txt = f"{t_cuda:>13.5f}" if t_cuda is not None else f"{'N/A':>13}"
-        print(f"{n:>6} | {naive_txt} | {t_strassen:>12.5f} | {cuda_txt} | {t_h:>10.5f}")
+    # ── FIGURE 1: Runtime line plots ──
+    fig1, ax1 = plt.subplots(figsize=(11, 6))
+    fig1.suptitle('High-order Matrices — Runtime vs Size (Step 4)', fontsize=13)
 
-    # Figure 1: absolute runtimes across non-CUDA algorithms.
-    fig, ax = plt.subplots(figsize=(10, 5))
-    ax.plot(sizes, naive_times, 'x-', label='Naive')
-    ax.plot(sizes, strassen_times, 'o-', label='Strassen')
-    ax.plot(sizes, harris_times, '^-', label='Harris')
-    ax.set_yscale('log')
-    ax.set_xlabel('Matrix size n')
-    ax.set_ylabel('Time (seconds, log scale)')
-    ax.set_title('High-Order Matrix Benchmark')
-    ax.grid(True, alpha=0.3, which='both')
-    ax.legend()
+    ax1.plot(sizes, times['bitslice'], 'x-', color='purple', label='GF(2) Bitslice')
+    ax1.plot(sizes, times['m4rm'],     'P-', color='black',  label='GF(2) M4RM')
+    ax1.plot([n for n, t in zip(sizes, times['strassen']) if not np.isnan(t)],
+             [t for t in times['strassen'] if not np.isnan(t)],
+             's-', color='red', label='Strassen')
+    ax1.plot(sizes, times['kk'],       '^-', color='green',  label='KK')
+    ax1.plot(sizes, times['harris'],   'D-', color='orange', label='Harris 2023')
+    ax1.plot(sizes, times['harris_dr'], '*-', color='teal',   label='Harris DR (Sec 8)')
+    ax1.set_xlabel('Matrix size n')
+    ax1.set_ylabel('Time (seconds)')
+    ax1.set_yscale('log')
+    ax1.set_xscale('log')
+    ax1.set_title('Runtime vs Size (High-order, log scale)')
+    ax1.legend()
+    ax1.grid(True, alpha=0.3, which='both')
+
     plt.tight_layout()
-    plt.savefig('results/high_order_results.png', dpi=150)
+    plt.savefig('results/step_4_high_order/runtime_high_order.png', dpi=150, bbox_inches='tight')
     if 'agg' not in plt.get_backend().lower():
         plt.show()
-    print("Saved: results/high_order_results.png")
+    print("Saved: results/step_4_high_order/runtime_high_order.png")
 
-    # Figure 2: requested multi-algorithm runtime differences (non-CUDA).
-    baseline = np.array(strassen_times, dtype=np.float64)
-    baseline_label = 'Strassen'
+    # ── FIGURE 2: Failure rate line plots ──
+    fig2, ax2 = plt.subplots(figsize=(11, 6))
+    fig2.suptitle('High-order Matrices — Failure Rate vs Size (Step 4)', fontsize=13)
 
-    naive_diff = np.array(naive_times, dtype=np.float64) - baseline
-    strassen_diff = np.array(strassen_times, dtype=np.float64) - baseline
-    harris_diff = np.array(harris_times, dtype=np.float64) - baseline
-    bh_diff = np.array(bh_times, dtype=np.float64) - baseline
+    ax2.plot(sizes, failures['kk'],       '^-', color='green',  label='KK')
+    ax2.plot(sizes, failures['harris'],   'D-', color='orange', label='Harris 2023')
+    ax2.plot(sizes, failures['harris_dr'], '*-', color='teal',   label='Harris DR (Sec 8)')
+    ax2.axhline(y=0, color='gray', linestyle='--', label='Exact (GF(2) reference)')
+    ax2.set_xlabel('Matrix size n')
+    ax2.set_ylabel('Failure rate')
+    ax2.set_title('Failure Rate vs Size (High-order)')
+    ax2.legend()
+    ax2.grid(True, alpha=0.3)
 
-    fig_diff, ax_diff = plt.subplots(figsize=(10, 5))
-    ax_diff.plot(sizes, naive_diff, 'x-', label=f'Naive - {baseline_label}')
-    ax_diff.plot(sizes, strassen_diff, 'o-', label=f'Strassen - {baseline_label}')
-    ax_diff.plot(sizes, harris_diff, '^-', label=f'Harris - {baseline_label}')
-    ax_diff.axhline(0.0, color='gray', linestyle='--', linewidth=1)
-    ax_diff.set_xlabel('Matrix size n')
-    ax_diff.set_ylabel('Runtime difference (seconds)')
-    ax_diff.set_title(f'Multi-Algorithm Runtime Difference vs {baseline_label}')
-    ax_diff.grid(True, alpha=0.3)
-    ax_diff.legend()
     plt.tight_layout()
-    plt.savefig('results/high_order_runtime_difference.png', dpi=170)
+    plt.savefig('results/step_4_high_order/failure_high_order.png', dpi=150, bbox_inches='tight')
     if 'agg' not in plt.get_backend().lower():
         plt.show()
-    print("Saved: results/high_order_runtime_difference.png")
+    print("Saved: results/step_4_high_order/failure_high_order.png")
 
-    # Figure 3: accuracy via failure rate (lower is better).
-    fig_fail, ax_fail = plt.subplots(figsize=(10, 5))
-    ax_fail.plot(sizes, naive_failures, 'x-', label='Naive failure rate')
-    ax_fail.plot(sizes, strassen_failures, 'o-', label='Strassen failure rate')
-    ax_fail.plot(sizes, harris_failures, '^-', label='Harris failure rate')
-    ax_fail.set_xlabel('Matrix size n')
-    ax_fail.set_ylabel('Failure rate')
-    ax_fail.set_title('High-Order Accuracy (Failure Rate)')
-    ax_fail.set_ylim(0.0, 1.0)
-    ax_fail.grid(True, alpha=0.3)
-    ax_fail.legend()
-    plt.tight_layout()
-    plt.savefig('results/high_order_failure_rate.png', dpi=170)
-    if 'agg' not in plt.get_backend().lower():
-        plt.show()
-    print("Saved: results/high_order_failure_rate.png")
+    return times, failures
 
 
-def run_gpu_exact_scaling_experiment(sizes, density=0.1, warmup=2, repeats=3):
+
+def run_step4_gpu_exact_experiment(sizes, density=0.1, warmup=2, repeats=3):
     if cp is None:
         raise RuntimeError("GPU exact scaling mode requires CuPy. Install cupy-cuda12x.")
 
-    os.makedirs('results', exist_ok=True)
+    os.makedirs('results/step_4_cuda', exist_ok=True)
     print(f"\n{'n':>6} | {'CPU exact avg(s)':>16} | {'CUDA exact avg(s)':>17} | {'Diff CPU-CUDA (s)':>18}")
     print("-" * 70)
 
@@ -839,10 +990,10 @@ def run_gpu_exact_scaling_experiment(sizes, density=0.1, warmup=2, repeats=3):
     ax2.legend()
 
     plt.tight_layout()
-    plt.savefig('results/gpu_exact_scaling.png', dpi=170)
+    plt.savefig('results/step_4_cuda/gpu_exact_scaling.png', dpi=170)
     if 'agg' not in plt.get_backend().lower():
         plt.show()
-    print("Saved: results/gpu_exact_scaling.png")
+    print("Saved: results/step_4_cuda/gpu_exact_scaling.png")
 
 
 def _parse_sizes(raw):
@@ -851,9 +1002,9 @@ def _parse_sizes(raw):
 
 def main():
     parser = argparse.ArgumentParser(description='Opportunistic BMM experiments')
-    parser.add_argument('--mode', choices=['small', 'snap', 'high', 'gpu-exact', 'all'], default='small')
+    parser.add_argument('--mode', choices=['step_1', 'step_1_gf2', 'step_2', 'step_3_snap', 'step_4_high', 'step_4_cuda', 'all'], default='step_2')
     parser.add_argument('--sizes', default='4,8,16,32',
-                        help='Comma-separated matrix sizes (used by small/high mode).')
+                        help='Comma-separated matrix sizes (used by step_1/step_2/step_4_high mode).')
     parser.add_argument('--density', type=float, default=0.5)
     parser.add_argument('--kk-iterations', type=int, default=1,
                         help='KK boosting passes. Default=1 (no redundant reruns).')
@@ -862,17 +1013,30 @@ def main():
     parser.add_argument('--use-cuda', action='store_true',
                         help='Enable CUDA exact BMM via CuPy.')
     parser.add_argument('--naive-max-n', type=int, default=256,
-                        help='Largest n for running naive_bmm in high mode (larger sizes are skipped).')
+                        help='Largest n for running naive_bmm in step_4_high mode (larger sizes are skipped).')
     parser.add_argument('--warmup', type=int, default=2,
-                        help='GPU warmup runs for gpu-exact mode.')
+                        help='GPU warmup runs for step_4_cuda mode.')
     parser.add_argument('--repeats', type=int, default=3,
-                        help='Averaged repeats for timing in gpu-exact mode.')
+                        help='Averaged repeats for timing in step_4_cuda mode.')
     args = parser.parse_args()
 
     sizes = _parse_sizes(args.sizes)
 
-    if args.mode in ('small', 'all'):
-        run_experiment(
+    if args.mode in ('step_1', 'all'):
+        run_step1_experiment(
+            sizes=sizes,
+            density=args.density,
+            kk_iterations=args.kk_iterations,
+        )
+
+    if args.mode in ('step_1_gf2', 'all'):
+        run_step1_gf2_experiment(
+            sizes=sizes,
+            density=args.density,
+        )
+
+    if args.mode in ('step_2', 'all'):
+        run_step2_experiment(
             sizes=sizes,
             density=args.density,
             kk_iterations=args.kk_iterations,
@@ -880,11 +1044,11 @@ def main():
             use_cuda=args.use_cuda,
         )
 
-    if args.mode in ('snap', 'all'):
-        run_snap_experiment(kk_iterations=args.kk_iterations, num_hashes=args.num_hashes)
+    if args.mode in ('step_3_snap', 'all'):
+        run_step3_snap_experiment(kk_iterations=args.kk_iterations, num_hashes=args.num_hashes)
 
-    if args.mode in ('high', 'all'):
-        run_high_order_experiment(
+    if args.mode in ('step_4_high', 'all'):
+        run_step4_high_order_experiment(
             sizes=sizes,
             density=args.density,
             use_cuda=args.use_cuda,
@@ -892,8 +1056,8 @@ def main():
             naive_max_n=args.naive_max_n,
         )
 
-    if args.mode in ('gpu-exact', 'all'):
-        run_gpu_exact_scaling_experiment(
+    if args.mode in ('step_4_cuda', 'all'):
+        run_step4_gpu_exact_experiment(
             sizes=sizes,
             density=args.density,
             warmup=args.warmup,
