@@ -887,7 +887,7 @@ def run_step3_snap_experiment(kk_iterations=1):
 
 
 def run_step_snap_accuracy_experiment(sizes=None, kk_iterations=1):
-    """SNAP accuracy (stepwise): save per-step accuracy tables and plots."""
+    """SNAP stepwise metrics: save per-step accuracy and failure-rate tables/plots."""
     if sizes is None:
         sizes = [8, 16, 32, 64]
 
@@ -911,12 +911,14 @@ def run_step_snap_accuracy_experiment(sizes=None, kk_iterations=1):
     os.makedirs('results/step_1_gf2', exist_ok=True)
     os.makedirs('results/step_2', exist_ok=True)
     os.makedirs('results/step_3_snap', exist_ok=True)
+    os.makedirs('results/step_4_high_order', exist_ok=True)
 
     step_algorithms = {
         'step_1': ['naive', 'strassen', 'kk', 'harris'],
         'step_1_gf2': ['bitslice', 'm4rm'],
         'step_2': ['naive', 'strassen', 'bitslice', 'm4rm', 'kk', 'harris', 'harris_dr'],
         'step_3_snap': ['bitslice', 'm4rm', 'kk', 'harris', 'harris_dr'],
+        'step_4_high': ['strassen', 'bitslice', 'm4rm', 'kk', 'harris', 'harris_dr'],
     }
 
     step_labels = {
@@ -924,6 +926,7 @@ def run_step_snap_accuracy_experiment(sizes=None, kk_iterations=1):
         'step_1_gf2': 'Step 1 GF(2)',
         'step_2': 'Step 2',
         'step_3_snap': 'Step 3 SNAP',
+        'step_4_high': 'Step 4 High-Order',
     }
 
     colors = {
@@ -946,8 +949,15 @@ def run_step_snap_accuracy_experiment(sizes=None, kk_iterations=1):
         'harris_dr': 'Harris DR',
     }
 
-    # accuracy_data[step][dataset_tag][algorithm] -> list of accuracies across sizes
+    # accuracy_data/failure_data[step][dataset_tag][algorithm] -> list across sizes
     accuracy_data = {
+        step: {
+            ds['tag']: {alg: [] for alg in algs}
+            for ds in datasets
+        }
+        for step, algs in step_algorithms.items()
+    }
+    failure_data = {
         step: {
             ds['tag']: {alg: [] for alg in algs}
             for ds in datasets
@@ -989,29 +999,53 @@ def run_step_snap_accuracy_experiment(sizes=None, kk_iterations=1):
                 'harris': accuracy_rate(C_h, C_exact),
                 'harris_dr': accuracy_rate(C_dr, C_exact),
             }
+            fail = {
+                'naive': 1.0 - acc['naive'],
+                'strassen': 1.0 - acc['strassen'],
+                'bitslice': 1.0 - acc['bitslice'],
+                'm4rm': 1.0 - acc['m4rm'],
+                'kk': 1.0 - acc['kk'],
+                'harris': 1.0 - acc['harris'],
+                'harris_dr': 1.0 - acc['harris_dr'],
+            }
 
             n_values[ds['tag']].append(n)
             for step, algs in step_algorithms.items():
                 for alg in algs:
                     accuracy_data[step][ds['tag']][alg].append(acc[alg])
+                    failure_data[step][ds['tag']][alg].append(fail[alg])
 
     # Save tables + plots per step, mirroring speed-result style.
     outputs = {
         'step_1': {
             'txt': 'results/step_1/step_1_snap_accuracy_results.txt',
             'png': 'results/step_1/step_1_snap_accuracy.png',
+            'fail_txt': 'results/step_1/step_1_snap_failure_results.txt',
+            'fail_png': 'results/step_1/step_1_snap_failure.png',
         },
         'step_1_gf2': {
             'txt': 'results/step_1_gf2/step_1_gf2_snap_accuracy_results.txt',
             'png': 'results/step_1_gf2/step_1_gf2_snap_accuracy.png',
+            'fail_txt': 'results/step_1_gf2/step_1_gf2_snap_failure_results.txt',
+            'fail_png': 'results/step_1_gf2/step_1_gf2_snap_failure.png',
         },
         'step_2': {
             'txt': 'results/step_2/step_2_snap_accuracy_results.txt',
             'png': 'results/step_2/step_2_snap_accuracy.png',
+            'fail_txt': 'results/step_2/step_2_snap_failure_results.txt',
+            'fail_png': 'results/step_2/step_2_snap_failure.png',
         },
         'step_3_snap': {
             'txt': 'results/step_3_snap/step_3_snap_accuracy_results.txt',
             'png': 'results/step_3_snap/step_3_snap_accuracy.png',
+            'fail_txt': 'results/step_3_snap/step_3_snap_failure_results.txt',
+            'fail_png': 'results/step_3_snap/step_3_snap_failure.png',
+        },
+        'step_4_high': {
+            'txt': 'results/step_4_high_order/step_4_snap_accuracy_results.txt',
+            'png': 'results/step_4_high_order/step_4_snap_accuracy.png',
+            'fail_txt': 'results/step_4_high_order/step_4_snap_failure_results.txt',
+            'fail_png': 'results/step_4_high_order/step_4_snap_failure.png',
         },
     }
 
@@ -1039,6 +1073,27 @@ def run_step_snap_accuracy_experiment(sizes=None, kk_iterations=1):
             f.write("\n".join(lines) + "\n")
         print(f"Saved: {spec['txt']}")
 
+        fail_lines = []
+        fail_lines.append(f"{step_labels[step]} SNAP Failure Rate Results")
+        fail_lines.append("=" * 72)
+        fail_lines.append("")
+
+        for ds in datasets:
+            tag = ds['tag']
+            fail_lines.append(f"Dataset: {ds['label']}")
+            header = ['n'] + [pretty[a] for a in algs]
+            fail_lines.append(" | ".join(header))
+            fail_lines.append("-" * max(72, len(" | ".join(header))))
+
+            for i, n in enumerate(n_values[tag]):
+                row = [f"{n}"] + [f"{failure_data[step][tag][a][i]:.4f}" for a in algs]
+                fail_lines.append(" | ".join(row))
+            fail_lines.append("")
+
+        with open(spec['fail_txt'], 'w', encoding='utf-8') as f:
+            f.write("\n".join(fail_lines) + "\n")
+        print(f"Saved: {spec['fail_txt']}")
+
         fig, axes = plt.subplots(1, 2, figsize=(14, 5), sharey=True)
         fig.suptitle(f"{step_labels[step]} - SNAP Accuracy vs Size", fontsize=13)
 
@@ -1062,7 +1117,31 @@ def run_step_snap_accuracy_experiment(sizes=None, kk_iterations=1):
             plt.show()
         print(f"Saved: {spec['png']}")
 
-    return accuracy_data
+        fig_fail, axes_fail = plt.subplots(1, 2, figsize=(14, 5), sharey=True)
+        fig_fail.suptitle(f"{step_labels[step]} - SNAP Failure Rate vs Size", fontsize=13)
+
+        for ax, ds in zip(axes_fail, datasets):
+            tag = ds['tag']
+            x_vals = n_values[tag]
+            for alg in algs:
+                ax.plot(x_vals, failure_data[step][tag][alg], marker='o',
+                        color=colors[alg], label=pretty[alg])
+            ax.set_title(ds['label'])
+            ax.set_xlabel('Matrix size n')
+            ax.set_ylabel('Failure rate')
+            ax.set_ylim(0.0, 1.0)
+            ax.grid(True, alpha=0.3)
+
+        handles_fail, labels_fail = axes_fail[0].get_legend_handles_labels()
+        fig_fail.legend(handles_fail, labels_fail, loc='lower center',
+                        ncol=min(4, len(algs)), fontsize=9)
+        plt.tight_layout(rect=[0, 0.08, 1, 1])
+        plt.savefig(spec['fail_png'], dpi=150, bbox_inches='tight')
+        if 'agg' not in plt.get_backend().lower():
+            plt.show()
+        print(f"Saved: {spec['fail_png']}")
+
+    return accuracy_data, failure_data
 
 def run_step4_high_order_experiment(sizes, density=0.2, use_cuda=False, naive_max_n=256):
     """Step 4 High-order: Benchmark algorithms at higher dimensions + GF(2) methods"""
@@ -1072,8 +1151,9 @@ def run_step4_high_order_experiment(sizes, density=0.2, use_cuda=False, naive_ma
     failures = {alg: [] for alg in ['kk', 'harris', 'harris_dr']}
 
     print(f"\n{'n':>6} | {'Bitslice(s)':>12} | {'M4RM(s)':>10} | {'Strassen(s)':>12} | "
-          f"{'KK(s)':>8} | {'Harris(s)':>10} | {'DR(s)':>8}")
-    print("-" * 90)
+          f"{'KK(s)':>8} | {'Harris(s)':>10} | {'DR(s)':>8} | "
+          f"{'KK fail':>8} | {'Harris fail':>12} | {'DR fail':>8}")
+    print("-" * 130)
 
     for n in sizes:
         A = make_matrix(n, density)
@@ -1155,6 +1235,10 @@ def run_step4_high_order_experiment(sizes, density=0.2, use_cuda=False, naive_ma
         times['harris_dr'].append(t_dr)
         failures['harris_dr'].append(failure_rate(C_dr[:n, :n], C_exact))
         row.append(f"{t_dr:>8.4f}")
+
+        row.append(f"{failures['kk'][-1]:>8.3f}")
+        row.append(f"{failures['harris'][-1]:>12.3f}")
+        row.append(f"{failures['harris_dr'][-1]:>8.3f}")
 
         print(f"{n:>6} | " + " | ".join(str(x) for x in row[1:]))
 
