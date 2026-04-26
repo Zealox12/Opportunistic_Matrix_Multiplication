@@ -1,0 +1,37 @@
+ca-GrQc.txt already exists, skipping download.
+
+============================================================
+Dataset: ca-GrQc (Collaboration)
+============================================================
+
+   n |  Bitslice(s) |    M4RM(s) |    KK(s) |  Harris(s) |    DR(s) |  KK fail |  Harris fail |  DR fail
+-----------------------------------------------------------------------------------------------
+Loaded graph: 8 nodes (BFS from highest-degree node), density=0.4062, padded to 8×8
+   8 |       0.0007 |     0.0003 |   0.0019 |     0.0110 |   0.0134 |    0.548 |        0.419 |    0.323
+Loaded graph: 16 nodes (BFS from highest-degree node), density=0.3125, padded to 16×16
+  16 |       0.0010 |     0.0004 |   0.0109 |     0.0785 |   0.0824 |    0.704 |        0.504 |    0.332
+Loaded graph: 32 nodes (BFS from highest-degree node), density=0.3477, padded to 32×32
+  32 |       0.0014 |     0.0006 |   0.0840 |     0.6068 |   0.5823 |    0.713 |        0.525 |    0.252
+Loaded graph: 64 nodes (BFS from highest-degree node), density=0.3726, padded to 64×64
+  64 |       0.0035 |     0.0014 |   0.5773 |     4.2066 |   4.3151 |    0.679 |        0.365 |    0.125
+Saved: results/step_3_snap/cagrqc_results.png
+Saved: results/step_3_snap/cagrqc_bar.png
+facebook_combined.txt already exists, skipping download.
+
+============================================================
+Dataset: ego-Facebook
+============================================================
+
+   n |  Bitslice(s) |    M4RM(s) |    KK(s) |  Harris(s) |    DR(s) |  KK fail |  Harris fail |  DR fail
+-----------------------------------------------------------------------------------------------
+Loaded graph: 8 nodes (BFS from highest-degree node), density=0.2500, padded to 8×8
+   8 |       0.0005 |     0.0002 |   0.0016 |     0.0108 |   0.0115 |    0.824 |        0.353 |    0.294
+Loaded graph: 16 nodes (BFS from highest-degree node), density=0.2461, padded to 16×16
+  16 |       0.0009 |     0.0003 |   0.0113 |     0.0837 |   0.0790 |    0.633 |        0.494 |    0.203
+Loaded graph: 32 nodes (BFS from highest-degree node), density=0.1973, padded to 32×32
+  32 |       0.0014 |     0.0006 |   0.0817 |     0.6025 |   0.6228 |    0.722 |        0.543 |    0.274
+Loaded graph: 64 nodes (BFS from highest-degree node), density=0.0649, padded to 64×64
+  64 |       0.0030 |     0.0012 |   0.5758 |     4.1562 |   4.1073 |    0.916 |        0.560 |    0.228
+Saved: results/step_3_snap/facebook_results.png
+Saved: results/step_3_snap/facebook_bar.png
+Saved: results/step_3_snap/combined_comparison.png

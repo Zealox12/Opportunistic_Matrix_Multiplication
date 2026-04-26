@@ -641,154 +641,247 @@ def run_step2_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1,
     print("\nPlot saved as results/step_2/results.png")
 
 
-def run_step3_snap_experiment(kk_iterations=1, num_hashes=1):
-    """Step 3 SNAP: Benchmark algorithms on SNAP graph + GF(2) methods"""
-    url = "https://snap.stanford.edu/data/ca-GrQc.txt.gz"
-    filepath = "ca-GrQc.txt"
-    download_snap_graph(url, filepath)
+def run_step3_snap_experiment(kk_iterations=1):
+    """Step 3 SNAP: Benchmark on two real-world graphs — ca-GrQc and ego-Facebook."""
+
     os.makedirs('results/step_3_snap', exist_ok=True)
 
-    # Storage across all sizes for the line plot
-    all_sizes  = []
-    all_kk_t,  all_harris_t,  all_dr_t, all_bitslice_t, all_m4rm_t = [], [], [], [], []
-    all_kk_f,  all_harris_f,  all_dr_f = [], [], []
+    datasets = [
+        {
+            'url':      'https://snap.stanford.edu/data/ca-GrQc.txt.gz',
+            'filepath': 'ca-GrQc.txt',
+            'label':    'ca-GrQc (Collaboration)',
+            'tag':      'cagrqc',
+        },
+        {
+            'url':      'https://snap.stanford.edu/data/facebook_combined.txt.gz',
+            'filepath': 'facebook_combined.txt',
+            'label':    'ego-Facebook',
+            'tag':      'facebook',
+        },
+    ]
 
-    # We will also keep the last iteration's results dict for the bar chart
-    last_results = {}
-    last_n_orig  = None
-    last_A       = None
-    last_n       = None
+    # We will collect per-dataset summary for a final combined comparison
+    dataset_summaries = {}
 
-    print(f"\n{'n':>4} | {'Bitslice(s)':>12} | {'M4RM(s)':>10} | {'KK(s)':>8} | {'Harris(s)':>10} | {'DR(s)':>8}")
-    print("-" * 75)
+    for ds in datasets:
+        download_snap_graph(ds['url'], ds['filepath'])
+        print(f"\n{'='*60}")
+        print(f"Dataset: {ds['label']}")
+        print(f"{'='*60}")
 
-    for max_nodes in [8, 16, 32, 64]:
-        A, n, n_orig = load_snap_adjacency(filepath, max_nodes=max_nodes)
-        B = A.copy()
-        depth    = max(2, int(np.log2(n)))
-        C_exact  = exact_bmm(A, B)
-        C_exact_gf2 = exact_gf2_bmm(A, B)
-        oversample = max(2, n // (2 ** depth))
+        all_sizes     = []
+        all_kk_t,  all_harris_t,  all_dr_t                = [], [], []
+        all_bitslice_t, all_m4rm_t                         = [], []
+        all_kk_f,  all_harris_f,  all_dr_f                 = [], [], []
 
-        results = {}
+        last_results = {}
+        last_n_orig  = None
+        last_A       = None
 
-        # GF(2) Bitsliced
-        t = time.perf_counter()
-        C_bitslice = gf2_bitslice_bmm(A, B)
-        results['bitslice'] = {'time': time.perf_counter() - t}
+        print(f"\n{'n':>4} | {'Bitslice(s)':>12} | {'M4RM(s)':>10} | "
+              f"{'KK(s)':>8} | {'Harris(s)':>10} | {'DR(s)':>8} | "
+              f"{'KK fail':>8} | {'Harris fail':>12} | {'DR fail':>8}")
+        print("-" * 95)
 
-        # Four Russians (M4RM)
-        t = time.perf_counter()
-        C_m4rm = gf2_m4rm_bmm(A, B, t=4)
-        results['m4rm'] = {'time': time.perf_counter() - t}
+        for max_nodes in [8, 16, 32, 64]:
+            A, n, n_orig = load_snap_adjacency(ds['filepath'], max_nodes=max_nodes)
+            B = A.copy()
+            depth      = max(2, int(np.log2(n)))
+            C_exact    = exact_bmm(A, B)
+            oversample = max(2, n // (2 ** depth))
 
-        # KK
-        t = time.perf_counter()
-        C_kk = kk(A, B, depth, iterations=kk_iterations)
-        results['kk'] = {
-            'time': time.perf_counter() - t,
-            'fail': failure_rate(C_kk, C_exact)
+            results = {}
+
+            t = time.perf_counter()
+            gf2_bitslice_bmm(A, B)
+            results['bitslice'] = {'time': time.perf_counter() - t, 'fail': 0.0}
+
+            t = time.perf_counter()
+            gf2_m4rm_bmm(A, B, t=4)
+            results['m4rm'] = {'time': time.perf_counter() - t, 'fail': 0.0}
+
+            t = time.perf_counter()
+            C_kk = kk(A, B, depth, iterations=kk_iterations)
+            results['kk'] = {
+                'time': time.perf_counter() - t,
+                'fail': failure_rate(C_kk, C_exact)
+            }
+
+            t = time.perf_counter()
+            C_h = harris(A, B, depth, oversample=oversample)
+            results['harris'] = {
+                'time': time.perf_counter() - t,
+                'fail': failure_rate(C_h, C_exact)
+            }
+
+            t = time.perf_counter()
+            C_dr = harris_dependent_rounding(A, B, depth, oversample=oversample)
+            results['harris_dr'] = {
+                'time': time.perf_counter() - t,
+                'fail': failure_rate(C_dr, C_exact)
+            }
+
+            print(f"{n:>4} | "
+                  f"{results['bitslice']['time']:>12.4f} | "
+                  f"{results['m4rm']['time']:>10.4f} | "
+                  f"{results['kk']['time']:>8.4f} | "
+                  f"{results['harris']['time']:>10.4f} | "
+                  f"{results['harris_dr']['time']:>8.4f} | "
+                  f"{results['kk']['fail']:>8.3f} | "
+                  f"{results['harris']['fail']:>12.3f} | "
+                  f"{results['harris_dr']['fail']:>8.3f}")
+
+            all_sizes.append(n)
+            all_bitslice_t.append(results['bitslice']['time'])
+            all_m4rm_t.append(results['m4rm']['time'])
+            all_kk_t.append(results['kk']['time'])
+            all_harris_t.append(results['harris']['time'])
+            all_dr_t.append(results['harris_dr']['time'])
+            all_kk_f.append(results['kk']['fail'])
+            all_harris_f.append(results['harris']['fail'])
+            all_dr_f.append(results['harris_dr']['fail'])
+
+            last_results = results
+            last_n_orig  = n_orig
+            last_A       = A
+
+        # Save per-dataset summary for combined plot
+        dataset_summaries[ds['tag']] = {
+            'label':      ds['label'],
+            'sizes':      all_sizes,
+            'kk_f':       all_kk_f,
+            'harris_f':   all_harris_f,
+            'dr_f':       all_dr_f,
+            'kk_t':       all_kk_t,
+            'harris_t':   all_harris_t,
+            'dr_t':       all_dr_t,
         }
 
-        # Harris
-        t = time.perf_counter()
-        C_h = harris(A, B, depth, oversample=oversample)
-        results['harris'] = {
-            'time': time.perf_counter() - t,
-            'fail': failure_rate(C_h, C_exact)
-        }
+        # ── Per-dataset Figure 1: line plots ──
+        tag = ds['tag']
+        fig1, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+        fig1.suptitle(f'{ds["label"]} — Results Across Sizes (Step 3)', fontsize=13)
 
-        t = time.perf_counter()
-        C_dr = harris_dependent_rounding(A, B, depth, oversample=oversample)
-        results['harris_dr'] = {
-            'time': time.perf_counter() - t,
-            'fail': failure_rate(C_dr, C_exact)
-        }
+        ax1.plot(all_sizes, all_bitslice_t, 'x-', color='purple', label='GF(2) Bitslice')
+        ax1.plot(all_sizes, all_m4rm_t,     'P-', color='black',  label='GF(2) M4RM')
+        ax1.plot(all_sizes, all_kk_t,       '^-', color='green',  label='KK')
+        ax1.plot(all_sizes, all_harris_t,   'D-', color='orange', label='Harris 2023')
+        ax1.plot(all_sizes, all_dr_t,       '*-', color='teal',   label='Harris DR (Sec 8)')
+        ax1.set_xlabel('Matrix size n')
+        ax1.set_ylabel('Time (seconds)')
+        ax1.set_title('Runtime vs Size')
+        ax1.legend()
+        ax1.grid(True, alpha=0.3)
 
-        # Print this size's row
-        print(f"{n:>4} | "
-            f"{results['bitslice']['time']:>12.4f} | "
-            f"{results['m4rm']['time']:>10.4f} | "
-            f"{results['kk']['time']:>8.4f} | "
-            f"{results['harris']['time']:>10.4f} | "
-            f"{results['harris_dr']['time']:>8.4f}")
+        ax2.plot(all_sizes, all_kk_f,     '^-', color='green',  label='KK')
+        ax2.plot(all_sizes, all_harris_f, 'D-', color='orange', label='Harris 2023')
+        ax2.plot(all_sizes, all_dr_f,     '*-', color='teal',   label='Harris DR (Sec 8)')
+        ax2.axhline(y=0, color='gray', linestyle='--', label='Exact (reference)')
+        ax2.set_xlabel('Matrix size n')
+        ax2.set_ylabel('Failure rate')
+        ax2.set_title('Failure Rate vs Size')
+        ax2.legend()
+        ax2.grid(True, alpha=0.3)
 
-        # Accumulate for line plots
-        all_sizes.append(n)
-        all_bitslice_t.append(results['bitslice']['time'])
-        all_m4rm_t.append(results['m4rm']['time'])
-        all_kk_t.append(results['kk']['time'])
-        all_harris_t.append(results['harris']['time'])
-        all_dr_t.append(results['harris_dr']['time'])
-        all_kk_f.append(results['kk']['fail'])
-        all_harris_f.append(results['harris']['fail'])
-        all_dr_f.append(results['harris_dr']['fail'])
+        plt.tight_layout()
+        plt.savefig(f'results/step_3_snap/{tag}_results.png', dpi=150, bbox_inches='tight')
+        if 'agg' not in plt.get_backend().lower():
+            plt.show()
+        print(f"Saved: results/step_3_snap/{tag}_results.png")
 
-        # Keep last iteration for bar chart
-        last_results = results
-        last_n_orig  = n_orig
-        last_A       = A
-        last_n       = n
+        # ── Per-dataset Figure 2: bar chart at n=64 ──
+        alg_names  = list(last_results.keys())
+        times_list = [last_results[a]['time'] for a in alg_names]
+        fails_list = [last_results[a].get('fail', 0.0) for a in alg_names]
+        colors     = ['purple', 'black', 'green', 'orange', 'teal']
+        density_val = last_A[:last_n_orig, :last_n_orig].sum() / (last_n_orig * last_n_orig)
 
-    # ── FIGURE 1: line plots across all sizes ──
-    fig1, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
-    fig1.suptitle('SNAP Graph (ca-GrQc) — Results Across Sizes (Step 3)', fontsize=13)
+        fig2, (ax3, ax4) = plt.subplots(1, 2, figsize=(13, 6))
+        fig2.suptitle(
+            f'{ds["label"]} — n={last_n_orig} (density={density_val:.4f}, Step 3)',
+            fontsize=12, y=1.01
+        )
 
-    ax1.plot(all_sizes, all_bitslice_t, 'x-', color='purple', label='GF(2) Bitslice')
-    ax1.plot(all_sizes, all_m4rm_t,     'P-', color='black',  label='GF(2) M4RM')
-    ax1.plot(all_sizes, all_kk_t,       '^-', color='green',  label='KK')
-    ax1.plot(all_sizes, all_harris_t,   'D-', color='orange', label='Harris 2023')
-    ax1.plot(all_sizes, all_dr_t,       '*-', color='teal',   label='Harris DR (Sec 8)')
-    ax1.set_xlabel('Matrix size n')
-    ax1.set_ylabel('Time (seconds)')
-    ax1.set_title('Runtime vs Size (SNAP)')
-    ax1.legend()
-    ax1.grid(True, alpha=0.3)
+        bars = ax3.bar(alg_names, times_list, color=colors, alpha=0.8, edgecolor='black')
+        ax3.set_xlabel('Algorithm')
+        ax3.set_ylabel('Time (seconds)')
+        ax3.set_title(f'Runtime (n={last_n_orig})')
+        ax3.grid(True, alpha=0.3, axis='y')
+        for bar, tv in zip(bars, times_list):
+            ax3.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.02,
+                     f'{tv:.3f}s', ha='center', va='bottom', fontsize=9)
 
-    ax2.plot(all_sizes, all_kk_f,       '^-', color='green',  label='KK')
-    ax2.plot(all_sizes, all_harris_f,   'D-', color='orange', label='Harris 2023')
-    ax2.plot(all_sizes, all_dr_f,       '*-', color='teal',   label='Harris DR (Sec 8)')
-    ax2.axhline(y=0, color='gray', linestyle='--', label='Exact (reference)')
-    ax2.set_xlabel('Matrix size n')
-    ax2.set_ylabel('Failure rate')
-    ax2.set_title('Failure Rate vs Size (SNAP)')
-    ax2.legend()
-    ax2.grid(True, alpha=0.3)
+        bars2 = ax4.bar(alg_names, fails_list, color=colors, alpha=0.8, edgecolor='black')
+        ax4.set_xlabel('Algorithm')
+        ax4.set_ylabel('Failure rate')
+        ax4.set_title(f'Failure Rate (n={last_n_orig})')
+        ax4.set_ylim(0, 1.0)
+        ax4.axhline(y=0, color='gray', linestyle='--', linewidth=1)
+        ax4.grid(True, alpha=0.3, axis='y')
+        for bar, fv in zip(bars2, fails_list):
+            ax4.text(bar.get_x() + bar.get_width()/2, fv + 0.02,
+                     f'{fv:.3f}', ha='center', va='bottom', fontsize=9)
+
+        plt.tight_layout(rect=[0, 0, 1, 0.97])
+        plt.savefig(f'results/step_3_snap/{tag}_bar.png', dpi=150, bbox_inches='tight')
+        if 'agg' not in plt.get_backend().lower():
+            plt.show()
+        print(f"Saved: results/step_3_snap/{tag}_bar.png")
+
+    # ── Combined Figure: failure rate comparison across both datasets ──
+    fig3, (ax5, ax6) = plt.subplots(1, 2, figsize=(14, 5))
+    fig3.suptitle('Failure Rate Comparison — ca-GrQc vs ego-Facebook (Step 3)', fontsize=13)
+
+    styles = {
+        'cagrqc':   {'ls': '-',  'marker': 'o'},
+        'facebook': {'ls': '--', 'marker': 's'},
+    }
+
+    for tag, s in dataset_summaries.items():
+        ax5.plot(s['sizes'], s['kk_f'],
+                 color='green', marker=styles[tag]['marker'],
+                 ls=styles[tag]['ls'], label=f"KK — {s['label']}")
+        ax5.plot(s['sizes'], s['harris_f'],
+                 color='orange', marker=styles[tag]['marker'],
+                 ls=styles[tag]['ls'], label=f"Harris — {s['label']}")
+        ax5.plot(s['sizes'], s['dr_f'],
+                 color='teal', marker=styles[tag]['marker'],
+                 ls=styles[tag]['ls'], label=f"Harris DR — {s['label']}")
+
+    ax5.axhline(y=0, color='gray', linestyle=':', label='Exact (reference)')
+    ax5.set_xlabel('Matrix size n')
+    ax5.set_ylabel('Failure rate')
+    ax5.set_title('Failure Rate vs Size')
+    ax5.legend(fontsize=8)
+    ax5.grid(True, alpha=0.3)
+
+    for tag, s in dataset_summaries.items():
+        ax6.plot(s['sizes'], s['kk_t'],
+                 color='green', marker=styles[tag]['marker'],
+                 ls=styles[tag]['ls'], label=f"KK — {s['label']}")
+        ax6.plot(s['sizes'], s['harris_t'],
+                 color='orange', marker=styles[tag]['marker'],
+                 ls=styles[tag]['ls'], label=f"Harris — {s['label']}")
+        ax6.plot(s['sizes'], s['dr_t'],
+                 color='teal', marker=styles[tag]['marker'],
+                 ls=styles[tag]['ls'], label=f"Harris DR — {s['label']}")
+
+    ax6.set_xlabel('Matrix size n')
+    ax6.set_ylabel('Time (seconds)')
+    ax6.set_title('Runtime vs Size')
+    ax6.legend(fontsize=8)
+    ax6.grid(True, alpha=0.3)
 
     plt.tight_layout()
-    plt.savefig('results/step_3_snap/snap_results.png', dpi=150, bbox_inches='tight')
+    plt.savefig('results/step_3_snap/combined_comparison.png', dpi=150, bbox_inches='tight')
     if 'agg' not in plt.get_backend().lower():
         plt.show()
-    print("Saved: results/step_3_snap/snap_results.png")
+    print("Saved: results/step_3_snap/combined_comparison.png")
 
-    # ── FIGURE 2: bar chart for n=64 only ──
-    alg_names  = list(last_results.keys())
-    times_list = [last_results[a]['time'] for a in alg_names]
-    colors = ['purple', 'black', 'green', 'orange', 'teal']
-    density    = last_A[:last_n_orig, :last_n_orig].sum() / (last_n_orig * last_n_orig)
+    return dataset_summaries
 
-    fig2, ax3 = plt.subplots(figsize=(10, 5))
-    fig2.suptitle(f'SNAP Graph Results at n={last_n_orig} (density={density:.4f}, Step 3)',
-                  fontsize=12)
-
-    bars = ax3.bar(alg_names, times_list, color=colors, alpha=0.8, edgecolor='black')
-    ax3.set_xlabel('Algorithm')
-    ax3.set_ylabel('Time (seconds)')
-    ax3.set_title('Runtime on SNAP Graph (n=64)')
-    ax3.grid(True, alpha=0.3, axis='y')
-    for bar, tv in zip(bars, times_list):
-        ax3.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.05,
-                 f'{tv:.3f}s', ha='center', va='bottom', fontsize=9)
-
-    plt.tight_layout()
-    plt.savefig('results/step_3_snap/snap_bar.png', dpi=150, bbox_inches='tight')
-    if 'agg' not in plt.get_backend().lower():
-        plt.show()
-    print("Saved: results/step_3_snap/snap_bar.png")
-
-    return last_results
-
-def run_step4_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hashes=1, naive_max_n=256):
+def run_step4_high_order_experiment(sizes, density=0.2, use_cuda=False, naive_max_n=256):
     """Step 4 High-order: Benchmark algorithms at higher dimensions + GF(2) methods"""
     os.makedirs('results/step_4_high_order', exist_ok=True)
     
@@ -878,6 +971,10 @@ def run_step4_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hash
     ax1.plot([n for n, t in zip(sizes, times['strassen']) if not np.isnan(t)],
              [t for t in times['strassen'] if not np.isnan(t)],
              's-', color='red', label='Strassen')
+    valid_naive = [(n, t) for n, t in zip(sizes, times['naive']) if not np.isnan(t)]
+    if valid_naive:
+        ns_v, ts_v = zip(*valid_naive)
+        ax1.plot(ns_v, ts_v, 'o-', color='red', label='Naive O(n³)')
     ax1.plot(sizes, times['kk'],       '^-', color='green',  label='KK')
     ax1.plot(sizes, times['harris'],   'D-', color='orange', label='Harris 2023')
     ax1.plot(sizes, times['harris_dr'], '*-', color='teal',   label='Harris DR (Sec 8)')
@@ -1052,7 +1149,6 @@ def main():
             sizes=sizes,
             density=args.density,
             use_cuda=args.use_cuda,
-            num_hashes=args.num_hashes,
             naive_max_n=args.naive_max_n,
         )
 
