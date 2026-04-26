@@ -896,10 +896,23 @@ def run_step4_high_order_experiment(sizes, density=0.2, use_cuda=False, naive_ma
         A = make_matrix(n, density)
         B = make_matrix(n, density)
 
-        depth = max(2, int(np.log2(n)))
+        n_pad = 1
+        while n_pad < n:
+            n_pad *= 2
+
+        if n_pad != n:
+            A_prob = np.zeros((n_pad, n_pad), dtype=np.int32)
+            B_prob = np.zeros((n_pad, n_pad), dtype=np.int32)
+            A_prob[:n, :n] = A
+            B_prob[:n, :n] = B
+        else:
+            A_prob = A
+            B_prob = B
+
+        depth = max(2, int(np.log2(n_pad)))
         C_exact = exact_bmm(A, B)
         C_exact_gf2 = exact_gf2_bmm(A, B)
-        oversample = max(2, n // (2 ** depth))
+        oversample = max(2, n_pad // (2 ** depth))
 
         row = [n]
 
@@ -938,26 +951,26 @@ def run_step4_high_order_experiment(sizes, density=0.2, use_cuda=False, naive_ma
 
         # KK
         t = time.perf_counter()
-        C_kk = kk(A, B, depth, iterations=1)
+        C_kk = kk(A_prob, B_prob, depth, iterations=1)
         t_kk = time.perf_counter() - t
         times['kk'].append(t_kk)
-        failures['kk'].append(failure_rate(C_kk, C_exact))
+        failures['kk'].append(failure_rate(C_kk[:n, :n], C_exact))
         row.append(f"{t_kk:>8.4f}")
 
         # Harris
         t = time.perf_counter()
-        C_h = harris(A, B, depth, oversample=oversample)
+        C_h = harris(A_prob, B_prob, depth, oversample=oversample)
         t_harris = time.perf_counter() - t
         times['harris'].append(t_harris)
-        failures['harris'].append(failure_rate(C_h, C_exact))
+        failures['harris'].append(failure_rate(C_h[:n, :n], C_exact))
         row.append(f"{t_harris:>10.4f}")
 
         # Harris DR
         t = time.perf_counter()
-        C_dr = harris_dependent_rounding(A, B, depth, oversample=oversample)
+        C_dr = harris_dependent_rounding(A_prob, B_prob, depth, oversample=oversample)
         t_dr = time.perf_counter() - t
         times['harris_dr'].append(t_dr)
-        failures['harris_dr'].append(failure_rate(C_dr, C_exact))
+        failures['harris_dr'].append(failure_rate(C_dr[:n, :n], C_exact))
         row.append(f"{t_dr:>8.4f}")
 
         print(f"{n:>6} | " + " | ".join(str(x) for x in row[1:]))
