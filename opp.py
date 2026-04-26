@@ -246,59 +246,6 @@ def harris(A, B, depth, oversample = None):
         result[F1[x], F2[y]] = 1
     return result
 
-def balanced_hash_bmm(A, B, depth, num_hashes=3, oversample=None):
-    """
-    Balanced hashing with three independent hash functions and majority voting.
-    Reduces failure rate by combining results from multiple independent samples.
-    """
-    n = len(A)
-    
-    if oversample is None:
-        oversample = max(2, n // (2 ** depth))
-    
-    # Accumulate votes from multiple hash functions
-    vote_sum = np.zeros((n, n), dtype=np.int32)
-    
-    for seed_offset in range(num_hashes):
-        # Different seed for each hash function ensures independence
-        rng_local = np.random.default_rng(SEED + seed_offset * 10000)
-        
-        # Same sampling strategy as Harris, but with different seed
-        m = (2 ** depth) * oversample
-        F1 = rng_local.integers(0, n, size=m)
-        F2 = rng_local.integers(0, n, size=m)
-        F3 = rng_local.integers(0, n, size=m)
-        
-        A_bar = A[np.ix_(F1, F3)].astype(np.int32)
-        B_sampled = B[np.ix_(F3, F2)].astype(np.int32)
-        
-        mask = rng_local.integers(0, 2, size=(m, m), dtype=np.int32)
-        B_bar = B_sampled * mask
-        
-        # Pad to power of 2 for recursive multiplication
-        m2 = 1
-        while m2 < m:
-            m2 *= 2
-        A_pad = np.zeros((m2, m2), dtype=np.int32)
-        B_pad = np.zeros((m2, m2), dtype=np.int32)
-        A_pad[:m, :m] = A_bar
-        B_pad[:m, :m] = B_bar
-        
-        # Recursive multiplication in GF(2)
-        s = int(np.log2(m2))
-        C_bar = pseudo_recursive(A_pad, B_pad, s)[:m, :m]
-        
-        # Accumulate votes for each sampled entry
-        xs, ys = np.where(C_bar == 1)
-        for x, y in zip(xs, ys):
-            vote_sum[F1[x], F2[y]] += 1
-    
-    # Balanced rounding: majority vote (need > num_hashes/2 votes)
-    threshold = (num_hashes + 1) // 2
-    result = (vote_sum >= threshold).astype(np.int32)
-    
-    return result
-
 
 def load_snap_adjacency(filepath, max_nodes=64):
     edges = []
@@ -425,15 +372,15 @@ def run_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1, use_c
         sizes = [4, 8, 16, 32]
 
     times    = {alg: [] for alg in ['naive', 'strassen', 'gf2_bitslice', 'gf2_m4rm',
-                                    'kk', 'harris', 'balanced_hash', 'harris_dr']}
+                                    'kk', 'harris', 'harris_dr']}
     if use_cuda:
         times['cuda_exact'] = []
-    failures = {'kk': [], 'harris': [], 'balanced_hash': [], 'harris_dr': []}
+    failures = {'kk': [], 'harris': [], 'harris_dr': []}
 
     print(f"{'n':>4} | {'Naive(s)':>10} | {'Strassen(s)':>12} | {'Bitslice(s)':>12} | "
-        f"{'M4RM(s)':>10} | {'KK(s)':>8} | {'Harris(s)':>10} | {'Balanced(s)':>10} | {'HarrisDR(s)':>12} | "
-        f"{'KK fail':>8} | {'Harris fail':>12} | {'Balanced fail':>14} | {'HarrisDR fail':>14}")
-    print("-" * 194)
+        f"{'M4RM(s)':>10} | {'KK(s)':>8} | {'Harris(s)':>10} | {'HarrisDR(s)':>12} | "
+        f"{'KK fail':>8} | {'Harris fail':>12} | {'HarrisDR fail':>14}")
+    print("-" * 162)
 
     for n in sizes:
         # depth scales with n so both algorithms have fair recursion depth
@@ -478,12 +425,6 @@ def run_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1, use_c
         times['harris'].append(time.perf_counter() - t)
         failures['harris'].append(failure_rate(C_h, C_exact))
 
-        # Balanced hash
-        t = time.perf_counter()
-        C_bh = balanced_hash_bmm(A, B, depth, num_hashes=num_hashes, oversample=oversample)
-        times['balanced_hash'].append(time.perf_counter() - t)
-        failures['balanced_hash'].append(failure_rate(C_bh, C_exact))
-
         if use_cuda:
             C_cuda, t_cuda = benchmark_exact_bmm_cuda(A, B)
             if t_cuda is None:
@@ -504,11 +445,9 @@ def run_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1, use_c
               f"{times['gf2_m4rm'][-1]:>10.5f} | "
               f"{times['kk'][-1]:>8.5f} | "
               f"{times['harris'][-1]:>10.5f} | "
-              f"{times['balanced_hash'][-1]:>10.5f} | "
-              f"{times['harris_dr'][-1]:>10.5f} | "
+              f"{times['harris_dr'][-1]:>12.5f} | "
               f"{failures['kk'][-1]:>8.3f} | "
               f"{failures['harris'][-1]:>12.3f} | "
-              f"{failures['balanced_hash'][-1]:>14.3f} | "
               f"{failures['harris_dr'][-1]:>14.3f}")
 
         if not np.array_equal(C_bitslice, C_exact_gf2):
@@ -525,7 +464,6 @@ def run_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1, use_c
     ax1.plot(sizes, times['gf2_m4rm'], 'P-', color='black',  label='GF(2) M4RM')
     ax1.plot(sizes, times['kk'],       '^-', color='green',  label='KK')
     ax1.plot(sizes, times['harris'],   'D-', color='orange', label='Harris 2023')
-    ax1.plot(sizes, times['balanced_hash'], 'v-', color='brown', label='Balanced Hash')
     ax1.plot(sizes, times['harris_dr'], '*-', color='teal', label='Harris DR (Sec 8)')
     if use_cuda:
         ax1.plot(sizes, times['cuda_exact'], 'o--', color='magenta', label='CUDA exact')
@@ -537,7 +475,6 @@ def run_experiment(sizes=None, density=0.5, kk_iterations=1, num_hashes=1, use_c
 
     ax2.plot(sizes, failures['kk'],     '^-', color='green',  label='KK')
     ax2.plot(sizes, failures['harris'], 'D-', color='orange', label='Harris 2023')
-    ax2.plot(sizes, failures['balanced_hash'], 'v-', color='brown', label='Balanced Hash')
     ax2.plot(sizes, failures['harris_dr'], '*-', color='teal', label='Harris DR (Sec 8)')
     ax2.axhline(y=0, color='gray', linestyle='--', label='Naive/Strassen (exact)')
     ax2.set_xlabel('Matrix size n')
@@ -561,8 +498,8 @@ def run_snap_experiment(kk_iterations=1, num_hashes=1):
 
     # Storage across all sizes for the line plot
     all_sizes  = []
-    all_kk_t,  all_harris_t,  all_bh_t, all_dr_t  = [], [], [], []
-    all_kk_f,  all_harris_f,  all_bh_f, all_dr_f  = [], [], [], []
+    all_kk_t,  all_harris_t,  all_dr_t  = [], [], []
+    all_kk_f,  all_harris_f,  all_dr_f  = [], [], []
 
     # We will also keep the last iteration's results dict for the bar chart
     last_results = {}
@@ -570,9 +507,9 @@ def run_snap_experiment(kk_iterations=1, num_hashes=1):
     last_A       = None
     last_n       = None
 
-    print(f"\n{'n':>4} | {'KK(s)':>8} | {'Harris(s)':>10} | {'BalHash(s)':>10} | {'DR(s)':>8} | "
-        f"{'KK fail':>8} | {'Harris fail':>12} | {'BalHash fail':>12} | {'DR fail':>10}")
-    print("-" * 95)
+    print(f"\n{'n':>4} | {'KK(s)':>8} | {'Harris(s)':>10} | {'DR(s)':>8} | "
+        f"{'KK fail':>8} | {'Harris fail':>12} | {'DR fail':>10}")
+    print("-" * 71)
 
     for max_nodes in [8, 16, 32, 64]:
         A, n, n_orig = load_snap_adjacency(filepath, max_nodes=max_nodes)
@@ -609,14 +546,6 @@ def run_snap_experiment(kk_iterations=1, num_hashes=1):
             'fail': failure_rate(C_h, C_exact)
         }
 
-        # Balanced Hash
-        t = time.perf_counter()
-        C_bh = balanced_hash_bmm(A, B, depth, num_hashes=num_hashes, oversample=oversample)
-        results['balanced_hash'] = {
-            'time': time.perf_counter() - t,
-            'fail': failure_rate(C_bh, C_exact)
-        }
-
         t = time.perf_counter()
         C_dr = harris_dependent_rounding(A, B, depth, oversample=oversample)
         results['harris_dr'] = {
@@ -628,21 +557,17 @@ def run_snap_experiment(kk_iterations=1, num_hashes=1):
         print(f"{n:>4} | "
             f"{results['kk']['time']:>8.4f} | "
             f"{results['harris']['time']:>10.4f} | "
-            f"{results['balanced_hash']['time']:>10.4f} | "
             f"{results['harris_dr']['time']:>8.4f} | "
             f"{results['kk']['fail']:>8.3f} | "
             f"{results['harris']['fail']:>12.3f} | "
-            f"{results['balanced_hash']['fail']:>12.3f} | "
             f"{results['harris_dr']['fail']:>10.3f}")
 
         # Accumulate for line plots
         all_sizes.append(n)
         all_kk_t.append(results['kk']['time'])
         all_harris_t.append(results['harris']['time'])
-        all_bh_t.append(results['balanced_hash']['time'])
         all_kk_f.append(results['kk']['fail'])
         all_harris_f.append(results['harris']['fail'])
-        all_bh_f.append(results['balanced_hash']['fail'])
         all_dr_t.append(results['harris_dr']['time'])
         all_dr_f.append(results['harris_dr']['fail'])
 
@@ -658,7 +583,6 @@ def run_snap_experiment(kk_iterations=1, num_hashes=1):
 
     ax1.plot(all_sizes, all_kk_t,     '^-', color='green',  label='KK')
     ax1.plot(all_sizes, all_harris_t, 'D-', color='orange', label='Harris 2023')
-    ax1.plot(all_sizes, all_bh_t,     'v-', color='brown',  label='Balanced Hash')
     ax1.plot(all_sizes, all_dr_t, '*-', color='teal', label='Harris DR (Sec 8)')
     ax1.set_xlabel('Matrix size n')
     ax1.set_ylabel('Time (seconds)')
@@ -668,7 +592,6 @@ def run_snap_experiment(kk_iterations=1, num_hashes=1):
 
     ax2.plot(all_sizes, all_kk_f,     '^-', color='green',  label='KK')
     ax2.plot(all_sizes, all_harris_f, 'D-', color='orange', label='Harris 2023')
-    ax2.plot(all_sizes, all_bh_f,     'v-', color='brown',  label='Balanced Hash')
     ax2.plot(all_sizes, all_dr_f, '*-', color='teal', label='Harris DR (Sec 8)')
     ax2.axhline(y=0, color='gray', linestyle='--', label='Exact (reference)')
     ax2.set_xlabel('Matrix size n')
@@ -687,7 +610,7 @@ def run_snap_experiment(kk_iterations=1, num_hashes=1):
     alg_names  = list(last_results.keys())
     times_list = [last_results[a]['time'] for a in alg_names]
     fails_list = [last_results[a]['fail']  for a in alg_names]
-    colors = ['red', 'blue', 'green', 'orange', 'brown', 'teal']
+    colors = ['red', 'blue', 'green', 'orange', 'teal']
     density    = last_A[:last_n_orig, :last_n_orig].sum() / (last_n_orig * last_n_orig)
 
     fig2, (ax3, ax4) = plt.subplots(1, 2, figsize=(13, 6))
@@ -724,18 +647,16 @@ def run_snap_experiment(kk_iterations=1, num_hashes=1):
 
 def run_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hashes=1, naive_max_n=256):
     os.makedirs('results', exist_ok=True)
-    print(f"\n{'n':>6} | {'Naive(s)':>10} | {'Strassen(s)':>12} | {'CUDA exact(s)':>13} | {'Harris(s)':>10} | {'BalHash(s)':>10}")
-    print("-" * 86)
+    print(f"\n{'n':>6} | {'Naive(s)':>10} | {'Strassen(s)':>12} | {'CUDA exact(s)':>13} | {'Harris(s)':>10}")
+    print("-" * 70)
 
     naive_times = []
     strassen_times = []
     cuda_times = []
     harris_times = []
-    bh_times = []
     naive_failures = []
     strassen_failures = []
     harris_failures = []
-    bh_failures = []
 
     for n in sizes:
         A = make_matrix(n, density)
@@ -769,10 +690,6 @@ def run_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hashes=1, 
         C_h = harris(A, B, depth, oversample=oversample)
         t_h = time.perf_counter() - t
 
-        t = time.perf_counter()
-        C_bh = balanced_hash_bmm(A, B, depth, num_hashes=num_hashes, oversample=oversample)
-        t_bh = time.perf_counter() - t
-
         # Strassen here is exact boolean matrix multiplication for this experiment setup.
         C_exact = C_strassen
         if C_naive is not None:
@@ -781,24 +698,21 @@ def run_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hashes=1, 
             naive_failures.append(np.nan)
         strassen_failures.append(failure_rate(C_strassen, C_exact))
         harris_failures.append(failure_rate(C_h, C_exact))
-        bh_failures.append(failure_rate(C_bh, C_exact))
 
         naive_times.append(t_naive)
         strassen_times.append(t_strassen)
         cuda_times.append(t_cuda if t_cuda is not None else np.nan)
         harris_times.append(t_h)
-        bh_times.append(t_bh)
 
         naive_txt = f"{t_naive:>10.5f}" if np.isfinite(t_naive) else f"{'SKIP':>10}"
         cuda_txt = f"{t_cuda:>13.5f}" if t_cuda is not None else f"{'N/A':>13}"
-        print(f"{n:>6} | {naive_txt} | {t_strassen:>12.5f} | {cuda_txt} | {t_h:>10.5f} | {t_bh:>10.5f}")
+        print(f"{n:>6} | {naive_txt} | {t_strassen:>12.5f} | {cuda_txt} | {t_h:>10.5f}")
 
     # Figure 1: absolute runtimes across non-CUDA algorithms.
     fig, ax = plt.subplots(figsize=(10, 5))
     ax.plot(sizes, naive_times, 'x-', label='Naive')
     ax.plot(sizes, strassen_times, 'o-', label='Strassen')
     ax.plot(sizes, harris_times, '^-', label='Harris')
-    ax.plot(sizes, bh_times, 'v-', label='Balanced Hash')
     ax.set_yscale('log')
     ax.set_xlabel('Matrix size n')
     ax.set_ylabel('Time (seconds, log scale)')
@@ -824,7 +738,6 @@ def run_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hashes=1, 
     ax_diff.plot(sizes, naive_diff, 'x-', label=f'Naive - {baseline_label}')
     ax_diff.plot(sizes, strassen_diff, 'o-', label=f'Strassen - {baseline_label}')
     ax_diff.plot(sizes, harris_diff, '^-', label=f'Harris - {baseline_label}')
-    ax_diff.plot(sizes, bh_diff, 'v-', label=f'Balanced Hash - {baseline_label}')
     ax_diff.axhline(0.0, color='gray', linestyle='--', linewidth=1)
     ax_diff.set_xlabel('Matrix size n')
     ax_diff.set_ylabel('Runtime difference (seconds)')
@@ -842,7 +755,6 @@ def run_high_order_experiment(sizes, density=0.2, use_cuda=False, num_hashes=1, 
     ax_fail.plot(sizes, naive_failures, 'x-', label='Naive failure rate')
     ax_fail.plot(sizes, strassen_failures, 'o-', label='Strassen failure rate')
     ax_fail.plot(sizes, harris_failures, '^-', label='Harris failure rate')
-    ax_fail.plot(sizes, bh_failures, 'v-', label='Balanced Hash failure rate')
     ax_fail.set_xlabel('Matrix size n')
     ax_fail.set_ylabel('Failure rate')
     ax_fail.set_title('High-Order Accuracy (Failure Rate)')
