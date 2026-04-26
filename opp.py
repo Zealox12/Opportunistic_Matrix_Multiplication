@@ -1142,7 +1142,7 @@ def main():
         )
 
     if args.mode in ('step_3_snap', 'all'):
-        run_step3_snap_experiment(kk_iterations=args.kk_iterations, num_hashes=args.num_hashes)
+        run_step3_snap_experiment(kk_iterations=args.kk_iterations)
 
     if args.mode in ('step_4_high', 'all'):
         run_step4_high_order_experiment(
