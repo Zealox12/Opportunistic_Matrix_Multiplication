@@ -151,6 +151,10 @@ def failure_rate(estimated, exact):
     missed = np.sum((estimated == 0) & (exact == 1))
     return missed / ones
 
+
+def accuracy_rate(estimated, exact):
+    return 1.0 - failure_rate(estimated, exact)
+
 def naive_bmm(A, B):
 
     n = len(A)
@@ -881,6 +885,185 @@ def run_step3_snap_experiment(kk_iterations=1):
 
     return dataset_summaries
 
+
+def run_step_snap_accuracy_experiment(sizes=None, kk_iterations=1):
+    """SNAP accuracy (stepwise): save per-step accuracy tables and plots."""
+    if sizes is None:
+        sizes = [8, 16, 32, 64]
+
+    datasets = [
+        {
+            'url':      'https://snap.stanford.edu/data/ca-GrQc.txt.gz',
+            'filepath': 'ca-GrQc.txt',
+            'label':    'ca-GrQc (Collaboration)',
+            'tag':      'cagrqc',
+        },
+        {
+            'url':      'https://snap.stanford.edu/data/facebook_combined.txt.gz',
+            'filepath': 'facebook_combined.txt',
+            'label':    'ego-Facebook',
+            'tag':      'facebook',
+        },
+    ]
+
+    # Reuse existing step folders so results are saved stepwise like timing outputs.
+    os.makedirs('results/step_1', exist_ok=True)
+    os.makedirs('results/step_1_gf2', exist_ok=True)
+    os.makedirs('results/step_2', exist_ok=True)
+    os.makedirs('results/step_3_snap', exist_ok=True)
+
+    step_algorithms = {
+        'step_1': ['naive', 'strassen', 'kk', 'harris'],
+        'step_1_gf2': ['bitslice', 'm4rm'],
+        'step_2': ['naive', 'strassen', 'bitslice', 'm4rm', 'kk', 'harris', 'harris_dr'],
+        'step_3_snap': ['bitslice', 'm4rm', 'kk', 'harris', 'harris_dr'],
+    }
+
+    step_labels = {
+        'step_1': 'Step 1',
+        'step_1_gf2': 'Step 1 GF(2)',
+        'step_2': 'Step 2',
+        'step_3_snap': 'Step 3 SNAP',
+    }
+
+    colors = {
+        'naive': 'red',
+        'strassen': 'blue',
+        'bitslice': 'purple',
+        'm4rm': 'black',
+        'kk': 'green',
+        'harris': 'orange',
+        'harris_dr': 'teal',
+    }
+
+    pretty = {
+        'naive': 'Naive',
+        'strassen': 'Strassen',
+        'bitslice': 'GF(2) Bitslice',
+        'm4rm': 'GF(2) M4RM',
+        'kk': 'KK',
+        'harris': 'Harris 2023',
+        'harris_dr': 'Harris DR',
+    }
+
+    # accuracy_data[step][dataset_tag][algorithm] -> list of accuracies across sizes
+    accuracy_data = {
+        step: {
+            ds['tag']: {alg: [] for alg in algs}
+            for ds in datasets
+        }
+        for step, algs in step_algorithms.items()
+    }
+
+    n_values = {ds['tag']: [] for ds in datasets}
+
+    for ds in datasets:
+        download_snap_graph(ds['url'], ds['filepath'])
+        print(f"\n{'='*60}")
+        print(f"SNAP Accuracy Dataset: {ds['label']}")
+        print(f"{'='*60}")
+
+        for max_nodes in sizes:
+            A, n, _ = load_snap_adjacency(ds['filepath'], max_nodes=max_nodes)
+            B = A.copy()
+
+            depth = max(2, int(np.log2(n)))
+            oversample = max(2, n // (2 ** depth))
+            C_exact = exact_bmm(A, B)
+            C_exact_gf2 = exact_gf2_bmm(A, B)
+
+            C_naive = naive_bmm(A, B)
+            C_strassen = strassen_bmm(A, B)
+            C_bitslice = gf2_bitslice_bmm(A, B)
+            C_m4rm = gf2_m4rm_bmm(A, B, t=4)
+            C_kk = kk(A, B, depth, iterations=kk_iterations)
+            C_h = harris(A, B, depth, oversample=oversample)
+            C_dr = harris_dependent_rounding(A, B, depth, oversample=oversample)
+
+            acc = {
+                'naive': accuracy_rate(C_naive, C_exact),
+                'strassen': accuracy_rate(C_strassen, C_exact),
+                'bitslice': accuracy_rate(C_bitslice, C_exact_gf2),
+                'm4rm': accuracy_rate(C_m4rm, C_exact_gf2),
+                'kk': accuracy_rate(C_kk, C_exact),
+                'harris': accuracy_rate(C_h, C_exact),
+                'harris_dr': accuracy_rate(C_dr, C_exact),
+            }
+
+            n_values[ds['tag']].append(n)
+            for step, algs in step_algorithms.items():
+                for alg in algs:
+                    accuracy_data[step][ds['tag']][alg].append(acc[alg])
+
+    # Save tables + plots per step, mirroring speed-result style.
+    outputs = {
+        'step_1': {
+            'txt': 'results/step_1/step_1_snap_accuracy_results.txt',
+            'png': 'results/step_1/step_1_snap_accuracy.png',
+        },
+        'step_1_gf2': {
+            'txt': 'results/step_1_gf2/step_1_gf2_snap_accuracy_results.txt',
+            'png': 'results/step_1_gf2/step_1_gf2_snap_accuracy.png',
+        },
+        'step_2': {
+            'txt': 'results/step_2/step_2_snap_accuracy_results.txt',
+            'png': 'results/step_2/step_2_snap_accuracy.png',
+        },
+        'step_3_snap': {
+            'txt': 'results/step_3_snap/step_3_snap_accuracy_results.txt',
+            'png': 'results/step_3_snap/step_3_snap_accuracy.png',
+        },
+    }
+
+    for step, spec in outputs.items():
+        algs = step_algorithms[step]
+
+        lines = []
+        lines.append(f"{step_labels[step]} SNAP Accuracy Results")
+        lines.append("=" * 72)
+        lines.append("")
+
+        for ds in datasets:
+            tag = ds['tag']
+            lines.append(f"Dataset: {ds['label']}")
+            header = ['n'] + [pretty[a] for a in algs]
+            lines.append(" | ".join(header))
+            lines.append("-" * max(72, len(" | ".join(header))))
+
+            for i, n in enumerate(n_values[tag]):
+                row = [f"{n}"] + [f"{accuracy_data[step][tag][a][i]:.4f}" for a in algs]
+                lines.append(" | ".join(row))
+            lines.append("")
+
+        with open(spec['txt'], 'w', encoding='utf-8') as f:
+            f.write("\n".join(lines) + "\n")
+        print(f"Saved: {spec['txt']}")
+
+        fig, axes = plt.subplots(1, 2, figsize=(14, 5), sharey=True)
+        fig.suptitle(f"{step_labels[step]} - SNAP Accuracy vs Size", fontsize=13)
+
+        for ax, ds in zip(axes, datasets):
+            tag = ds['tag']
+            x_vals = n_values[tag]
+            for alg in algs:
+                ax.plot(x_vals, accuracy_data[step][tag][alg], marker='o',
+                        color=colors[alg], label=pretty[alg])
+            ax.set_title(ds['label'])
+            ax.set_xlabel('Matrix size n')
+            ax.set_ylabel('Accuracy (1 - failure rate)')
+            ax.set_ylim(0.0, 1.02)
+            ax.grid(True, alpha=0.3)
+
+        handles, labels = axes[0].get_legend_handles_labels()
+        fig.legend(handles, labels, loc='lower center', ncol=min(4, len(algs)), fontsize=9)
+        plt.tight_layout(rect=[0, 0.08, 1, 1])
+        plt.savefig(spec['png'], dpi=150, bbox_inches='tight')
+        if 'agg' not in plt.get_backend().lower():
+            plt.show()
+        print(f"Saved: {spec['png']}")
+
+    return accuracy_data
+
 def run_step4_high_order_experiment(sizes, density=0.2, use_cuda=False, naive_max_n=256):
     """Step 4 High-order: Benchmark algorithms at higher dimensions + GF(2) methods"""
     os.makedirs('results/step_4_high_order', exist_ok=True)
@@ -1112,7 +1295,7 @@ def _parse_sizes(raw):
 
 def main():
     parser = argparse.ArgumentParser(description='Opportunistic BMM experiments')
-    parser.add_argument('--mode', choices=['step_1', 'step_1_gf2', 'step_2', 'step_3_snap', 'step_4_high', 'step_4_cuda', 'all'], default='step_2')
+    parser.add_argument('--mode', choices=['step_1', 'step_1_gf2', 'step_2', 'step_3_snap', 'step_snap_accuracy', 'step_4_high', 'step_4_cuda', 'all'], default='step_2')
     parser.add_argument('--sizes', default='4,8,16,32',
                         help='Comma-separated matrix sizes (used by step_1/step_2/step_4_high mode).')
     parser.add_argument('--density', type=float, default=0.5)
@@ -1156,6 +1339,12 @@ def main():
 
     if args.mode in ('step_3_snap', 'all'):
         run_step3_snap_experiment(kk_iterations=args.kk_iterations)
+
+    if args.mode in ('step_snap_accuracy', 'all'):
+        run_step_snap_accuracy_experiment(
+            sizes=sizes,
+            kk_iterations=args.kk_iterations,
+        )
 
     if args.mode in ('step_4_high', 'all'):
         run_step4_high_order_experiment(
